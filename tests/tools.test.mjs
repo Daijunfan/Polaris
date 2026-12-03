@@ -285,6 +285,21 @@ test('同音姓氏在未命中精确查询或选择时给出已收录导师提�
   assert.throws(()=>runtime.execute('visualize',{from:'mentors',type:'table',title:'测试',pick:{field:'name',values:['傅俊松']}}),/找不到[\s\S]*付俊松/)
 })
 
+test('学生姓名支持按姓名查询并在轻微拼写偏差时给出名册相近学生提示',()=>{
+  const runtime=createToolRuntime(data)
+  const sample=data.students.find(s=>s.student_name&&[...s.student_name].length===3)
+  assert.ok(sample,'应从加密学生姓名库加载完整学生姓名')
+  const exact=runtime.execute('query',{from:'students',filters:[{field:'student_name',op:'eq',value:sample.student_name}]})
+  assert.ok(exact.rows.length>=1)
+  assert.equal(exact.rows[0].student_name,sample.student_name)
+  assert.equal(exact.rows[0].mentor_name,sample.mentor_name)
+  assert.equal(exact.rows[0].college,'网络空间安全学院')
+  const typo=sample.student_name.slice(0,2)+'测试'[0]
+  const missed=runtime.execute('query',{from:'students',filters:[{field:'student_name',op:'eq',value:typo}]})
+  assert.equal(missed.rows.length,0)
+  assert.ok(missed.notes.some(note=>note.includes(sample.student_name)))
+})
+
 test('同名不同院在投影结果中使用 by:mentor_id 或姓名（学院）关联 row_notes 不触发 Catch-22',()=>{
   const runtime=createToolRuntime(data)
   const lius=data.mentors.filter(m=>m.name==='刘勇')

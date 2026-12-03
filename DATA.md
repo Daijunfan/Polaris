@@ -11,6 +11,7 @@
 仓库 `data/` 目录仅保留加密封存后的 `.vault` 二进制数据包，可编辑的明文工作副本仅保留在本机 `.local/plaintext-data/*.json`（已列入 `.gitignore`，不会提交到 Git）：
 
 - `data/dataset.vault`（本地副本 `.local/plaintext-data/dataset.json`）：131位网安导师、81条评价、学生和考试数据，以及专业目录、评分标准。
+- `data/student-names.vault`（本地副本 `.local/plaintext-data/student-names.json`）：2026年网安名册 376 条学生姓名与 158 条复试样本姓名映射（独立加密封存，不暴露原始学号、考生编号或联系方式，随 macOS/Windows 桌面端与发行包开箱解密，支持按姓名查询学生信息）。
 - `data/pdf-reviews.vault`（本地副本 `.local/plaintext-data/pdf-reviews.json`）：283位其他学院导师及228条改写后的评价。沿用文件名和记录ID，原PDF页面正文已移除。
 - `data/mentor-notes.vault`（本地副本 `.local/plaintext-data/mentor-notes.json`）：付俊松的研究方向、本人指导、生源和招生安排，归为第三方评价。
 
@@ -40,7 +41,7 @@
 
 ## 数据加密与密钥管理（Polaris Vault）
 
-`data/` 目录下的 5 个数据集（`dataset.vault`、`pdf-reviews.vault`、`mentor-notes.vault`、`web-profiles.vault`、`web-seeds.vault`）全部采用 **PVLT v2** 格式加密封存（Brotli 压缩 + `scrypt` 密钥派生 + `AES-256-GCM` 认证加密 + 运行时调用栈与单次领取 `Symbol()` 能力封印）。
+`data/` 目录下的 6 个数据集（`dataset.vault`、`pdf-reviews.vault`、`mentor-notes.vault`、`web-profiles.vault`、`web-seeds.vault`、`student-names.vault`）全部采用 **PVLT v2** 格式加密封存（Brotli 压缩 + `scrypt` 密钥派生 + `AES-256-GCM` 认证加密 + 运行时调用栈与单次领取 `Symbol()` 能力封印）。
 
 - **开源仓库开箱即用（内置项目绑定解密）**：从 GitHub 克隆仓库后无需额外配置 `.env` 或 `.local/vault.key`，通过北极星项目内置运行命令（`npm start`、`npm run launch`、`npm run cli` 等）即可在内存中自动派生项目绑定密钥并正常解密读取 `data/*.vault`；直接查看仓库中的 `.vault` 二进制文件无法解析出明文内容，未经过 `lib/data.js` 授权边界的外部脚本调用也将被 `ERR_VAULT_UNAUTHORIZED` 拒绝。
 - **自定义密钥覆盖（`MENTOR_VAULT_KEY`）**：若需为私有部署设置独立口令，可使用 `node scripts/seal-data.mjs --custom`（读取 `.env` / 环境变量 / `.local/vault.key` 中的 `MENTOR_VAULT_KEY`）或 `node scripts/seal-data.mjs --key <secret>` 封存；向公共开源仓库封存默认使用 `--built-in`（`npm run data:seal`）。若本地存在与 `.vault` 不匹配的 `MENTOR_VAULT_KEY`，服务会严格进入锁定态而不会静默降级。
@@ -53,4 +54,4 @@
 
 考试排名采用同分同名次的竞赛排名，同时提供总体与专业内排名；统计忽略空值。科目名称沿用政治、外国语、业务课一、业务课二。劳务数值保留原有明确月记录端点，年级、奖金和条件由支付文字完整表达。
 
-学生与考生使用随机匿名标识。本机`.local/student-names.json`支持实际姓名显示，`.local/private-id-map.json`保留导入标识映射；学生姓名、原始学号、私人联系方式、原始学生文档、本机配置及对话均不进入源码包。自定义`MENTOR_DATA_FILE`使用自身数据。
+学生与考生在 `dataset.vault` 中使用随机匿名标识；学生与考生姓名映射独立加密封存于 `data/student-names.vault`（本地明文副本位于 `.local/plaintext-data/student-names.json` 与 `.local/student-names.json`），运行时在内存中自动解密关联，macOS 与 Windows 桌面端开箱即可按姓名查询学生信息。`.local/private-id-map.json`、原始学号、私人联系方式、原始学生文档、本机配置及对话均不进入仓库或发行包。自定义`MENTOR_DATA_FILE`使用自身数据，不串入内置学生姓名。

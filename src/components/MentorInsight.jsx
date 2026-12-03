@@ -239,6 +239,21 @@ export function MentorDossier({onAsk,busy}){
         </div>
       </section>}
 
+      {detail?.roster_students?.length>0&&<section className="dossier-bento-card dossier-roster-card" aria-label="2026级名册学生">
+        <div className="dossier-card-head">
+          <h4><Users size={14} aria-hidden="true"/>2026级名册学生 · {detail.roster_students.length}人</h4>
+          <small>研{insight.exam??0} / 保{insight.recommended??0}</small>
+        </div>
+        <ul className="dossier-roster-list">
+          {detail.roster_students.map((student,idx)=><li key={`${student.student_name||'student'}-${idx}`} className="dossier-roster-item">
+            <span className="roster-student-name">{student.student_name||'未具名学生'}</span>
+            {student.program&&<span className="roster-student-prog">{student.program}</span>}
+            <span className={`roster-type-badge ${student.admission_type==='exam'?'is-exam':'is-rec'}`}>{student.admission_type==='exam'?'考研':'保研'}</span>
+            {student.score_first!=null&&<span className="roster-student-score">初试 {student.score_first}{student.score_total!=null?` · 总 ${display(student.score_total,{key:'score_total'})}`:''}</span>}
+          </li>)}
+        </ul>
+      </section>}
+
       {onAsk&&<div className="dossier-ask" aria-label="让北极星继续">
         <button disabled={busy} onClick={()=>ask(`详细分析${who}适不适合我，结合我的画像，把优点和风险都讲清楚并列出评价依据。`)}><UserRoundSearch size={15}/>适合我吗？</button>
         <button disabled={busy} onClick={()=>ask(`${who}有哪些坑？把评价里的负面记录和限制条件都列出来，给出评价依据。`)}><ShieldAlert size={15}/>有什么坑？</button>

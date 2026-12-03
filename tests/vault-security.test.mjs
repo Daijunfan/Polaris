@@ -19,7 +19,7 @@ import {
   verifyVaultKey,
   verifyVaultRoundTrip,
 } from '../lib/vault.js'
-import { loadData } from '../lib/data.js'
+import { loadData, readSealedDataset } from '../lib/data.js'
 import { sealSingleVault, sealVaults } from '../scripts/seal-data.mjs'
 import { createApplication } from '../server/index.mjs'
 import { createStore } from '../server/store.js'
@@ -37,6 +37,12 @@ test('data/ 目录仅存放加密 .vault 二进制包，不存在任何明文 .j
     assert.equal(raw.subarray(0, 5).toString('binary'), 'PVLT\x02')
     const asText = raw.toString('utf8')
     assert.ok(!asText.includes('付俊松') && !asText.includes('网络空间安全学院') && !asText.includes('review_text'), '密文不得泄漏任何可读中文或字段名')
+    if (name === 'student-names') {
+      const decrypted = readSealedDataset('student-names')
+      const samples = Object.values(decrypted.students || {}).filter(v => typeof v === 'string' && v.length >= 2).slice(0, 20)
+      assert.ok(samples.length > 0, 'student-names.vault 应包含学生姓名映射')
+      for (const s of samples) assert.ok(!asText.includes(s), 'student-names.vault 密文不得泄漏学生姓名明文')
+    }
   }
 })
 
@@ -103,7 +109,7 @@ test('新克隆无密钥环境可通过内置项目绑定机制开箱解密，�
       [
         '--input-type=module',
         '-e',
-        "import { loadData } from './lib/data.js'; const d = loadData(); console.log(JSON.stringify({ name: d.metadata.name, locked: d.metadata.vault_locked, mode: d.metadata.vault_mode, mentors: d.mentors.length, reviews: d.reviews.length, profiles: d.profiles.length }))",
+        "import { loadData } from './lib/data.js'; const d = loadData(); console.log(JSON.stringify({ name: d.metadata.name, locked: d.metadata.vault_locked, mode: d.metadata.vault_mode, mentors: d.mentors.length, reviews: d.reviews.length, profiles: d.profiles.length, namedStudents: d.students.filter(s => s.student_name).length, namedExams: d.exams.filter(e => e.student_name).length }))",
       ],
       { cwd: tmp, env: cleanEnv, encoding: 'utf8' },
     )
@@ -114,6 +120,8 @@ test('新克隆无密钥环境可通过内置项目绑定机制开箱解密，�
     assert.equal(parsed.mentors, 414)
     assert.equal(parsed.reviews, 309)
     assert.equal(parsed.profiles, 1245)
+    assert.equal(parsed.namedStudents, 376)
+    assert.equal(parsed.namedExams, 158)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -314,6 +322,7 @@ test('sealVaults 在 data/ 同时存在多个明文 JSON 时批量封存全部�
       'mentor-notes': { notes: [], sources: [] },
       'web-profiles': { updated_at: '2026-11-26T00:00:00Z', profiles: [], sources: [] },
       'web-seeds': { seeds: [] },
+      'student-names': { students: {}, exams: {} },
     }
     for (const [name, payload] of Object.entries(fixtures)) {
       fs.writeFileSync(path.join(tmpDataDir, `${name}.json`), JSON.stringify(payload))

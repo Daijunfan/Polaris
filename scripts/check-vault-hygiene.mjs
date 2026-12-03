@@ -205,6 +205,15 @@ export function runVaultHygieneCheck({ staged = false, unseal = true } = {}) {
             failures.push({ rule: 'vault:builtin-unseal-empty', path: `data/${name}.vault`, message: `内置解密返回空结果：${name}` })
           }
         }
+        const studentNamesVault = readSealedDataset('student-names')
+        const snFile = vaultFilePath('student-names', dataDir)
+        if (studentNamesVault && fs.existsSync(snFile)) {
+          const snUtf8 = fs.readFileSync(snFile).toString('utf8')
+          const sampleNames = Object.values(studentNamesVault.students || {}).filter(v => typeof v === 'string' && v.length >= 2).slice(0, 20)
+          if (sampleNames.some(studentName => snUtf8.includes(studentName))) {
+            failures.push({ rule: 'vault:plaintext-leak', path: 'data/student-names.vault', message: '加密包中检测到可读学生姓名明文：data/student-names.vault' })
+          }
+        }
         const loaded = loadData()
         if (loaded?.metadata?.vault_locked) {
           failures.push({ rule: 'vault:builtin-locked', path: 'data/dataset.vault', message: '内置解密后仍处于 vault_locked 状态' })
@@ -212,8 +221,8 @@ export function runVaultHygieneCheck({ staged = false, unseal = true } = {}) {
         if (loaded?.metadata?.name !== APP_NAME) {
           failures.push({ rule: 'vault:metadata-name-mismatch', path: 'data/dataset.vault', message: `dataset metadata.name 应为 "${APP_NAME}"，实际为 "${loaded?.metadata?.name}"` })
         }
-        if (!loaded?.mentors?.length || !loaded?.reviews?.length || !loaded?.profiles?.length) {
-          failures.push({ rule: 'vault:incomplete-counts', path: 'data/dataset.vault', message: '内置解密后数据集计数为空' })
+        if (!loaded?.mentors?.length || !loaded?.reviews?.length || !loaded?.profiles?.length || !loaded?.students?.some(student => student.student_name)) {
+          failures.push({ rule: 'vault:incomplete-counts', path: 'data/dataset.vault', message: '内置解密后数据集计数为空或缺少学生姓名映射' })
         }
       } catch (err) {
         failures.push({ rule: 'vault:builtin-unseal-error', path: 'data/*.vault', message: `内置解密失败：${err.message}` })

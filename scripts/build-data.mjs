@@ -142,9 +142,12 @@ const dataset = {
 }
 await fs.mkdir(plaintextDir, { recursive: true })
 await fs.writeFile(path.join(plaintextDir, 'dataset.json'), JSON.stringify(dataset, null, 2) + '\n', { mode: 0o600 })
+await fs.writeFile(path.join(plaintextDir, 'student-names.json'), JSON.stringify(studentNames, null, 2) + '\n', { mode: 0o600 })
 await fs.writeFile(mapFile, JSON.stringify(privateIds, null, 2), { mode: 0o600 })
 await fs.writeFile(path.join(root,'.local/student-names.json'),JSON.stringify(studentNames,null,2)+'\n',{mode:0o600})
 if (!process.argv.includes('--no-seal')) {
-  sealSingleVault('dataset', { custom: process.argv.includes('--custom') })
+  const sealOpts = { custom: process.argv.includes('--custom') }
+  sealSingleVault('dataset', sealOpts)
+  sealSingleVault('student-names', sealOpts)
 }
 console.log(JSON.stringify(dataset.metadata, null, 2))

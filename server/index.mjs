@@ -89,11 +89,18 @@ export function createApplication({ data = loadData(), store = createStore(), co
         if(!pages.has(key)||page.source_type==='学校官网')pages.set(key,page)
       }
     }
+    const studentsByMentor=new Map()
+    for(const student of currentData.students||[]){
+      if(!student.mentor_id||!student.student_name)continue
+      if(!studentsByMentor.has(student.mentor_id))studentsByMentor.set(student.mentor_id,[])
+      studentsByMentor.get(student.mentor_id).push(student.student_name)
+    }
     const mentors={}
     for(const row of createMentorIndex(currentData).rows){
       const insight=mentorInsight(row,names),page=pages.get(row.mentor_id)||pages.get(`${row.college}:${row.name}`)
       const doctoralPrograms=[page?.doctoral_academic&&`学博：${page.doctoral_academic}`,page?.doctoral_professional&&`专博：${page.doctoral_professional}`].filter(Boolean).join(' · ')||null
-      mentors[`${row.college}:${row.name}`]={key:row.mentor_id||'candidate-'+createHash('sha256').update((row.college||'')+':'+row.name).digest('hex').slice(0,12),name:row.name,college:row.college,group:row.group||null,rating:row.rating??null,doctoral:Boolean(row.can_supervise_doctoral),doctoralPrograms,title:page?.professional_title||row.professional_title||null,email:page?.contact_email||null,homepage:page?.source_type==='学校官网'?page.url:null,directions:row.personal_directions||page?.research_areas||row.research_areas||row.directions||null,academicSummary:row.academic_summary||null,enrollmentSignal:row.enrollment_signal||null,biography:page?.biography?.slice(0,480)||null,projects:page?.projects?.slice(0,520)||null,achievements:page?.achievements?.slice(0,520)||null,admissions:page?.admissions?.slice(0,260)||null,scoreFirstMax:row.score_first_max??null,students:row.student_count??null,exam:row.exam_count??null,recommended:row.recommended_count??null,...insight}
+      const studentNames=row.mentor_id?(studentsByMentor.get(row.mentor_id)||null):null
+      mentors[`${row.college}:${row.name}`]={key:row.mentor_id||'candidate-'+createHash('sha256').update((row.college||'')+':'+row.name).digest('hex').slice(0,12),name:row.name,college:row.college,group:row.group||null,rating:row.rating??null,doctoral:Boolean(row.can_supervise_doctoral),doctoralPrograms,title:page?.professional_title||row.professional_title||null,email:page?.contact_email||null,homepage:page?.source_type==='学校官网'?page.url:null,directions:row.personal_directions||page?.research_areas||row.research_areas||row.directions||null,academicSummary:row.academic_summary||null,enrollmentSignal:row.enrollment_signal||null,biography:page?.biography?.slice(0,480)||null,projects:page?.projects?.slice(0,520)||null,achievements:page?.achievements?.slice(0,520)||null,admissions:page?.admissions?.slice(0,260)||null,scoreFirstMax:row.score_first_max??null,students:row.student_count??null,exam:row.exam_count??null,recommended:row.recommended_count??null,...(studentNames?.length?{studentNames}:{}),...insight}
     }
     return insightCache={mentors,count:Object.keys(mentors).length}
   }

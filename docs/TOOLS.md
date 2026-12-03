@@ -11,7 +11,7 @@ CLI／工具调用使用内部数据协议。聊天页面、消息事件和导�
 | 名称 | 核心字段 | 用途 |
 | --- | --- | --- |
 | `mentors` | `mentor_id,name,college,group,directions,personal_directions,rating`；`management,internship,graduation,review_text,group_context`；`stipend_monthly_min,stipend_monthly_max,stipend_text,review_note`；`student_count,exam_count,recommended_count,exam_ratio,recommended_ratio,score_first_min,score_first_mean,score_first_median,score_first_max` | 导师摘要、招生类型人数与占比、历史样本和培养条件 |
-| `students` | `student_name,student_id,mentor_id,mentor_name,program,admission_type,match_status,score_first,score_reexam,score_total,rank_first,rank_first_program` | 匿名名册，一条记录对应一个学生 |
+| `students` | `student_name,student_id,mentor_id,mentor_name,college,program,admission_type,match_status,score_first,score_reexam,score_total,rank_first,rank_first_program` | 2026年网安学生名册（内置加密姓名映射），一条记录对应一个学生 |
 | `exams` | `student_name,exam_id,student_id,mentor_id,mentor_name,program,program_code,year,score_first,politics,foreign_language,subject_one,subject_two,score_reexam,score_total,admitted,match_status,rank_first,rank_first_program` | 进入复试者的完整成绩样本 |
 | `reviews` | `review_id,mentor_id,name,college,group,rating,text,stipend_text,source_locator,note` | 个人培养评价与招生组共同安排；共性记录的 `mentor_id` 为 null |
 | `profiles` | `profile_id,mentor_id,name,college,professional_title,supervisor_type,research_areas,biography,contact_email,programs,team_description,projects,achievements,teaching,admissions,page_title,url,publisher,source_type,published_at,fetched_at` | 一行对应一个公开网页，同一导师可有官网和多个第三方页面；详情需显式选列 |

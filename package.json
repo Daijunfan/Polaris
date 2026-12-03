@@ -45,6 +45,7 @@
     "server",
     "src",
     "data/dataset.vault",
+    "data/student-names.vault",
     "data/web-profiles.vault",
     "data/web-seeds.vault",
     "data/mentor-notes.vault",

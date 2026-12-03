@@ -181,7 +181,7 @@ export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}
     <div className="qs-top-shell">
       <div className="quick-search-box">
         <Search size={16} aria-hidden="true"/>
-        <input ref={inputRef} aria-label="搜索导师姓名、方向或关键词" placeholder="搜索导师姓名（支持同音姓）、研究方向或课题组…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={onKeyDown}/>
+        <input ref={inputRef} aria-label="搜索导师姓名、方向或关键词" placeholder="搜索导师姓名（支持同音姓）、学生姓名、研究方向或课题组…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={onKeyDown}/>
         {query&&<button type="button" className="icon-button qs-clear" aria-label="清空搜索词" onClick={()=>{setQuery('');inputRef.current?.focus()}}><X size={15}/></button>}
       </div>
 
@@ -273,6 +273,8 @@ export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}
         const match=polaris.match(item)
         const saved=savedKeys.has(item.key)
         const bad=item.flags?.some(f=>f.tone==='bad')
+        const qTerms=deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+        const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>(qTerms.length===1||term.length>=2)&&name.toLowerCase().includes(term))):[]
         return <li key={item.key} data-qs-item className={'qs-item'+(idx===safeIndex?' active':'')} onPointerEnter={()=>setActiveIndex(idx)}>
           <button type="button" className="qs-item-main" aria-current={idx===safeIndex?'true':undefined} onClick={()=>openDossier(item,idx)}>
             <Avatar name={item.name} size={40} tone={bad?'risk':undefined}/>
@@ -284,6 +286,7 @@ export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}
                 <small>{item.college}{item.group?' · '+item.group:''}</small>
                 <Stars value={item.rating}/>
               </div>
+              {matchedStudents.length>0&&<span className="qs-student-match">2026名册学生：{matchedStudents.slice(0,4).join('、')}{matchedStudents.length>4?` 等${matchedStudents.length}人`:''}</span>}
               <FlagChips insight={item} tones={['bad','good']}/>
               {item.directions&&<p className="qs-directions" title={formatDirectionLine(String(item.directions))}>{formatDirectionLine(String(item.directions))}</p>}
             </div>

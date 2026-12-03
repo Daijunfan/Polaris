@@ -175,7 +175,7 @@ test('packageRelease 在含空格和中文字符的目录中正常打包、校�
     assert.equal(manifest.sha256, actualSha)
 
     const expectedVaults = VAULT_NAMES.map(name => `data/${name}.vault`)
-    assert.equal(expectedVaults.length, 5)
+    assert.equal(expectedVaults.length, 6)
     for (const vault of expectedVaults) {
       assert.ok(result.members.includes(vault), `归档缺少 ${vault}`)
       assert.ok(manifest.files.some(entry => entry.path === vault && /^[a-f0-9]{64}$/.test(entry.sha256)), `manifest 缺少 ${vault}`)

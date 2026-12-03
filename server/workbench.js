@@ -165,7 +165,19 @@ export function createWorkbench({store,data}){
     else if(rankMap)matches=matches.toSorted((a,b)=>(rankMap.get(a.key)??99999)-(rankMap.get(b.key)??99999))
     return {total:matches.length,offset,next_offset:offset+30<matches.length?offset+30:null,rows:matches.slice(offset,offset+30).map(summary)}
   }
-  function detail(key){const person=find(key);if(!person)throw new Error('导师不存在');return record(person,mentorComparisonFields.map(field=>field.key))}
+  function detail(key){
+    const person=find(key);if(!person)throw new Error('导师不存在')
+    const rosterStudents=person.mentor_id?(data.students||[]).filter(student=>student.mentor_id===person.mentor_id).map(student=>({
+      student_name:student.student_name||null,
+      program:student.program||null,
+      admission_type:student.admission_type||null,
+      score_first:student.score_first??null,
+      score_reexam:student.score_reexam??null,
+      score_total:student.score_total??null,
+      rank_first:student.rank_first??null,
+    })).toSorted((a,b)=>(b.score_first??-1)-(a.score_first??-1)||String(a.student_name||'').localeCompare(String(b.student_name||''),'zh-CN')):[]
+    return {...record(person,mentorComparisonFields.map(field=>field.key)),...(rosterStudents.length?{roster_students:rosterStudents}:{})}
+  }
   function getSnapshot(id){const item=board.snapshots.find(item=>item.id===id);if(!item)throw new Error('方案不存在');return item}
   function report(format='html',snapshotId,options={}){
     requireFeature(format==='csv'?'csv':'reports')

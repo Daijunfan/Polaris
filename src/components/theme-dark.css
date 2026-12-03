@@ -968,3 +968,23 @@
 [data-theme="dark"] .college-bar.selected b {
   background: var(--accent);
 }
+
+[data-theme="dark"] .dossier-roster-item {
+  background: var(--surface-tint);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+[data-theme="dark"] .roster-student-name {
+  color: var(--ink);
+}
+
+[data-theme="dark"] .roster-student-prog {
+  color: var(--muted);
+}
+
+[data-theme="dark"] .qs-student-match {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}

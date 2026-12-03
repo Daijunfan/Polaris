@@ -302,7 +302,7 @@ export function VaultUnlockDialog({ status, onUnlocked, onClose }) {
       <Lock size={14} aria-hidden="true"/>
       <span>{status?.cipher || 'AES-256-GCM+scrypt+Brotli'}</span>
       <span>·</span>
-      <span>{status?.vaults || 5} 个加密数据集</span>
+      <span>{status?.vaults || 6} 个加密数据集</span>
     </div>
     <div className="vault-unlock-builtin-card">
       <div>

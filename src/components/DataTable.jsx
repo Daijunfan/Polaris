@@ -103,6 +103,10 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
     if(singlePerson&&['training_evidence','topic_evidence'].includes(column.key))return <EvidenceText text={rawText}/>
     const mentorInfo = polaris.lookup(row)
     const text = formatRowField(row, column, mentorInfo)
+    if (studentColumn && (column.key === 'mentor_name' || columnLabel(column) === '导师') && !isMissing(value)) {
+      const advisor = polaris.lookup({ name: value, college: row.college })
+      if (advisor) return <button type="button" className="table-mentor-link" onClick={() => polaris.openMentor(advisor)} title={`查看 ${text} 的导师档案`}>{text}</button>
+    }
     return status ? <span className={`data-status ${value === 'unique' ? 'verified' : 'uncertain'}`} title={status[1]}>{status[0]}</span> : isMissing(value) ? <span className="missing" aria-label="暂无资料">—</span> : column.numeric ? text : <TextCell value={text} preview={column.key==='academic_summary'?text:factLabels[column.key]?previewFact(row,column,mentorInfo):text} content={renderCell?.(row, column)}/>
   }
   function rankRecord(row,index){
