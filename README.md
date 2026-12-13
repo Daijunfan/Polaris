@@ -10,6 +10,7 @@
 <br/>
 
 ![Version](https://img.shields.io/badge/Version-5.0.0-C9A227?style=flat-square&labelColor=0B1B33)
+[![Download](https://img.shields.io/badge/Download-macOS%20%7C%20Windows-1F4E8C?style=flat-square&logo=github&logoColor=white)](https://github.com/Daijunfan/Polaris/releases/latest)
 [![Node](https://img.shields.io/badge/Node-%E2%89%A5%2022.12-3C873A?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Vault](https://img.shields.io/badge/AES--256--GCM-Encrypted%20Vault-1F4E8C?style=flat-square&logo=letsencrypt&logoColor=white)](#security)
 [![Playwright](https://img.shields.io/badge/Playwright-WCAG%202AA%20Verified-2EAD33?style=flat-square&logo=playwright&logoColor=white)](#quality)
@@ -200,11 +201,11 @@ npm run package
 北极星提供原生桌面应用，双击即可在独立窗口中使用全部功能，内置加密库解包引擎，不需要配置终端或手动编辑环境变量：
 
 - **macOS 安装与使用**：
-  1. 前往 GitHub Releases 下载对应架构的 `Polaris-*-mac-arm64.dmg`（Apple Silicon 芯片，M1–M4）或 `Polaris-*-mac-x64.dmg`（Intel 芯片）。
+  1. 前往 [GitHub Releases](https://github.com/Daijunfan/Polaris/releases/latest) 直接下载 [`Polaris-5.0.0-mac-arm64.dmg`](https://github.com/Daijunfan/Polaris/releases/download/v5.0.0/Polaris-5.0.0-mac-arm64.dmg)（Apple Silicon M1–M4 芯片，推荐）或 [`Polaris-5.0.0-arm64-mac.zip`](https://github.com/Daijunfan/Polaris/releases/download/v5.0.0/Polaris-5.0.0-arm64-mac.zip)。
   2. 双击打开 `.dmg`，将 **Polaris** 拖入 **「应用程序 / Applications」** 文件夹。
   3. 首次打开若 macOS 提示“无法验证开发者”（开源社区未签名构建），请在「应用程序」中**右键点击 Polaris → 选择「打开」**即可，或在终端执行一次 `xattr -cr /Applications/Polaris.app`。
 - **Windows 安装与使用**：
-  1. 下载 `Polaris-*-win-x64-setup.exe`（标准安装向导，带桌面/开始菜单快捷方式）或 `Polaris-*-win-x64-portable.exe`（免安装绿色便携版，双击即用）。
+  1. 前往 [GitHub Releases](https://github.com/Daijunfan/Polaris/releases/latest) 直接下载 [`Polaris-5.0.0-win-x64-setup.exe`](https://github.com/Daijunfan/Polaris/releases/download/v5.0.0/Polaris-5.0.0-win-x64-setup.exe)（标准安装向导，带桌面/开始菜单快捷方式）或 [`Polaris-5.0.0-win-x64-portable.exe`](https://github.com/Daijunfan/Polaris/releases/download/v5.0.0/Polaris-5.0.0-win-x64-portable.exe)（免安装绿色便携版，双击即用）。
   2. 若 Windows SmartScreen 提示未知发布者，点击「更多信息 → 仍要运行」即可。
 - **软件内可视化配置 API Key 与 URL（只需 10 秒）**：
   1. 打开软件后点击右上角 **「连接模型」**（或菜单栏 `Polaris → 模型与接口设置…` / 快捷键 `Cmd+,` / `Ctrl+,`）。
