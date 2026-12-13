@@ -261,6 +261,36 @@ test('nextStreamPrefix 平滑推进，不拆代理对，也不暴露未闭合的
   const mdTable = '说明：\n| 导师 | 学院 |\n| --- | --- |\n| 付俊松 | 网安院 |\n| 南国顺 | 网安院 |'
   const tableChunk = nextStreamPrefix(mdTable, 4)
   assert.ok(tableChunk.includes('| 付俊松 | 网安院 |'), `应原子推进至首条数据行，实际：${tableChunk}`)
+
+  // 支持按 maxStep 精确限速平滑流式推进，并保留对短推荐正文（如“网安导师推荐”）的展示
+  const longText = '网络空间安全学院重点推荐付俊松、杨文川、刘建毅、李晖、朱洪亮五位导师，各自特点清晰，按个人就业或读博偏好取舍即可。'
+  let paced = ''
+  let pacedFrames = 0
+  while (paced.length < longText.length && pacedFrames < 200) {
+    const next = nextStreamPrefix(longText, paced.length, { maxStep: 2 })
+    assert.ok(next.length > paced.length)
+    paced = next
+    pacedFrames += 1
+  }
+  assert.equal(paced, longText)
+  assert.ok(pacedFrames >= 20, `限速流式应平滑分多帧推进，实际仅 ${pacedFrames} 帧`)
+
+  const shortRankMsg = publicMessage({
+    id: 'm-short-rank',
+    role: 'assistant',
+    status: 'complete',
+    content: '推荐付俊松与杨文川两位导师，管理宽松且可实习。',
+    artifacts: [{
+      id: 'art-5',
+      type: 'table',
+      purpose: 'recommendation',
+      title: '网安学院推荐',
+      columns: [{ key: '推荐序', label: '推荐序', type: 'number', role: 'ordinal' }, { key: 'name', label: '导师', type: 'string' }],
+      rows: Array.from({ length: 5 }, (_, idx) => ({ 推荐序: idx + 1, name: `导师${idx + 1}` })),
+    }],
+    sources: [],
+  }, { question: '网安导师推荐' })
+  assert.match(shortRankMsg.content, /付俊松/, '短推荐名单（如“网安导师推荐”）应保留流式总结正文')
 })
 
 test('Round 3: legacy chats.json 迁移保留全部历史对话且同进程双 Store 互斥锁生效', () => {

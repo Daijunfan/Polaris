@@ -4,12 +4,14 @@ function maskUnorderedStarBullet(line) {
   return line.replace(/^([ \t]*)\*([ \t]+)/, '$1 $2')
 }
 
-export function nextStreamPrefix(target, currentLen) {
+export function nextStreamPrefix(target, currentLen, options = {}) {
   if (!target || currentLen >= target.length) return target
   if (typeof document !== 'undefined' && document.hidden) return target
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return target
   const backlog = target.length - currentLen
-  const step = Math.max(3, Math.ceil(backlog / 5))
+  const step = Number.isInteger(options?.maxStep) && options.maxStep > 0
+    ? Math.min(options.maxStep, backlog)
+    : Math.max(3, Math.ceil(backlog / 5))
   let end = Math.min(target.length, currentLen + step)
   // Avoid splitting a UTF-16 surrogate pair or a multi-character Markdown emphasis delimiter (**).
   if (end < target.length) {

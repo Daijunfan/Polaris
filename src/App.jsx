@@ -41,6 +41,18 @@ class ChunkErrorBoundary extends Component {
   static getDerivedStateFromError(error) {
     return { error }
   }
+  componentDidCatch(error) {
+    const msg = String(error?.message || error || '')
+    if (/Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk|MIME type/i.test(msg)) {
+      try {
+        const last = Number(sessionStorage.getItem('polaris-chunk-reload') || 0)
+        if (!last || Date.now() - last > 15000) {
+          sessionStorage.setItem('polaris-chunk-reload', String(Date.now()))
+          window.location.reload()
+        }
+      } catch {}
+    }
+  }
   componentDidUpdate(prevProps) {
     if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
       this.setState({ error: null })
@@ -140,6 +152,7 @@ export default function App() {
   const [modelLoading, setModelLoading] = useState(false)
   const [sidebarCollapsed,setSidebarCollapsed] = useState(()=>{try{return localStorage.getItem('mentor-sidebar-collapsed')==='true'}catch{return false}})
   const sidebarToggle = useRef(), mobileToggle = useRef(), deltaFrame = useRef(null), pendingDelta = useRef(null)
+  const lastDeltaTimeRef = useRef(0), charBudgetRef = useRef(0), pendingDoneRef = useRef(null)
   const [loadingChat, setLoadingChat] = useState(false)
   const [renameTarget, setRenameTarget] = useState(null)
   const modalRef = useRef(modal)
@@ -185,7 +198,7 @@ export default function App() {
       workspace.setView(null)
     }
   }, [page])
-  useEffect(() => { initialize(); return () => {observer.current?.abort();streamAbortRef.current?.abort();cancelAnimationFrame(deltaFrame.current)} }, [])
+  useEffect(() => { initialize(); return () => {observer.current?.abort();streamAbortRef.current?.abort();cancelAnimationFrame(deltaFrame.current);if(pendingDoneRef.current){clearTimeout(pendingDoneRef.current.timer);pendingDoneRef.current.resolve?.();pendingDoneRef.current=null}} }, [])
   useEffect(() => {
     if (typeof window === 'undefined') return
     const prefetch = () => {
@@ -297,7 +310,7 @@ export default function App() {
     restoreUnacknowledgedSubmission()
     loadMessage().catch(() => {})
     const token = ++view.current
-    cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; streamContentRef.current = ''
+    cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; charBudgetRef.current = 0; lastDeltaTimeRef.current = 0; if (pendingDoneRef.current) { clearTimeout(pendingDoneRef.current.timer); pendingDoneRef.current.resolve?.(); pendingDoneRef.current = null }; streamContentRef.current = ''
     observer.current?.abort(); streamAbortRef.current?.abort(); streamAbortRef.current = null; runStartedRef.current = false; cancelPending.current = false; activeChatIdRef.current = id; sending.current = true; setBusy(false);setStopping(false);setLoadingChat(true)
     try {
       const c = await api(`/chats/${id}`)
@@ -309,7 +322,7 @@ export default function App() {
     }
     catch (e) { if (token === view.current) { setLoadingChat(false);setError(e.message); sending.current = false; setBusy(false); setStopping(false) } }
   },[])
-  const newChat=useCallback(()=>{ restoreUnacknowledgedSubmission(); view.current++; cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; streamContentRef.current = ''; observer.current?.abort(); streamAbortRef.current?.abort(); streamAbortRef.current = null; runStartedRef.current = false; activeChatIdRef.current = null; sending.current = false; cancelPending.current = false; assistantId.current = null; setLoadingChat(false);setBusy(false); setStopping(false); sessionStorage.setItem('mentor-active-chat', 'new'); setChat(null);openDraft('new'); setSidebar(false); setError(''); scrollFollow.resetToTop(); textarea.current?.focus() },[scrollFollow.resetToTop])
+  const newChat=useCallback(()=>{ restoreUnacknowledgedSubmission(); view.current++; cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; charBudgetRef.current = 0; lastDeltaTimeRef.current = 0; if (pendingDoneRef.current) { clearTimeout(pendingDoneRef.current.timer); pendingDoneRef.current.resolve?.(); pendingDoneRef.current = null }; streamContentRef.current = ''; observer.current?.abort(); streamAbortRef.current?.abort(); streamAbortRef.current = null; runStartedRef.current = false; activeChatIdRef.current = null; sending.current = false; cancelPending.current = false; assistantId.current = null; setLoadingChat(false);setBusy(false); setStopping(false); sessionStorage.setItem('mentor-active-chat', 'new'); setChat(null);openDraft('new'); setSidebar(false); setError(''); scrollFollow.resetToTop(); textarea.current?.focus() },[scrollFollow.resetToTop])
   const removeChat=useCallback(async(id)=>{
     try {
       await api(`/chats/${id}`, { method: 'DELETE' })
@@ -334,28 +347,75 @@ export default function App() {
   function updateAssistant(id, update) {
     setChat(c => c ? { ...c, messages: c.messages.map(m => m.id === id ? { ...m, ...update(m) } : m) } : c)
   }
+  function applyDone(payload, token) {
+    if (token !== view.current) return
+    const completed = payload.message || payload.chat?.messages.at(-1)
+    const readResult = isFollowing() && !completed?.content && completed?.artifacts?.length
+    if (readResult) scrollFollow.scrollIntent(-1)
+    if (payload.chat) setChat(payload.chat)
+    else { updateAssistant(assistantId.current, () => payload.message); setChat(c => ({ ...c, usage: payload.usage })) }
+    if (readResult) requestAnimationFrame(() => {
+      if (token !== view.current) return
+      scrollFollow.scrollToLastResult()
+    })
+  }
+  function settlePendingDone(apply = true) {
+    const pending = pendingDoneRef.current
+    if (!pending) return
+    pendingDoneRef.current = null
+    clearTimeout(pending.timer)
+    if (apply) applyDone(pending.payload, pending.token)
+    pending.resolve?.()
+  }
   function flushDelta(immediate = false) {
     cancelAnimationFrame(deltaFrame.current);deltaFrame.current=null
     const next=pendingDelta.current
-    if(!next||next.token!==view.current){pendingDelta.current=null;return}
+    if(!next||next.token!==view.current){
+      pendingDelta.current=null
+      charBudgetRef.current=0
+      lastDeltaTimeRef.current=0
+      settlePendingDone(false)
+      return
+    }
     if(immediate){
       pendingDelta.current=null
+      charBudgetRef.current=0
+      lastDeltaTimeRef.current=0
       updateAssistant(next.id,m=>({content:next.target??(m.content+next.text)}))
+      settlePendingDone(true)
       return
     }
     if(next.target!=null){
-      const shown=nextStreamPrefix(next.target,next.shownLen)
+      const now=typeof performance!=='undefined'?performance.now():Date.now()
+      const dt=lastDeltaTimeRef.current?Math.min(64,Math.max(8,now-lastDeltaTimeRef.current)):16
+      lastDeltaTimeRef.current=now
+      const backlog=next.target.length-next.shownLen
+      const charsPerSec=backlog<=180?105:backlog<=480?105+(backlog-180)*0.55:Math.max(320,backlog/1.4)
+      charBudgetRef.current+=charsPerSec*dt/1000
+      const stepBudget=Math.floor(charBudgetRef.current)
+      if(stepBudget<1&&backlog>0&&!document.hidden&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){
+        deltaFrame.current=requestAnimationFrame(()=>flushDelta(false))
+        return
+      }
+      charBudgetRef.current=Math.max(0,charBudgetRef.current-Math.max(1,stepBudget))
+      const shown=nextStreamPrefix(next.target,next.shownLen,{maxStep:Math.max(1,stepBudget)})
       next.shownLen=shown.length
       updateAssistant(next.id,()=>({content:shown}))
       if(shown.length<next.target.length){
         deltaFrame.current=requestAnimationFrame(()=>flushDelta(false))
       }else{
         pendingDelta.current=null
+        charBudgetRef.current=0
+        lastDeltaTimeRef.current=0
+        settlePendingDone(true)
       }
       return
     }
     pendingDelta.current=null
+    charBudgetRef.current=0
+    lastDeltaTimeRef.current=0
     updateAssistant(next.id,m=>({content:m.content+next.text}))
+    settlePendingDone(true)
   }
   function runEvent(event, payload, token) {
     if (token !== view.current) return
@@ -366,10 +426,15 @@ export default function App() {
       const shownLen=same?previous.shownLen:Math.min(streamContentRef.current.length,incomingTarget.length)
       streamContentRef.current=incomingTarget
       pendingDelta.current={id:assistantId.current,token,target:incomingTarget,shownLen,text:(same?previous.text:'')+deltaText}
-      if(deltaFrame.current==null)deltaFrame.current=requestAnimationFrame(()=>flushDelta(false))
+      if(deltaFrame.current==null){
+        lastDeltaTimeRef.current=typeof performance!=='undefined'?performance.now():Date.now()
+        deltaFrame.current=requestAnimationFrame(()=>flushDelta(false))
+      }
       return
     }
-    flushDelta(true)
+    if (event === 'sync' || event === 'start' || event === 'error') {
+      flushDelta(true)
+    }
     if (event === 'sync') {
       const pending = pendingSubmissionRef.current
       if (pending?.token === token) {
@@ -429,7 +494,16 @@ export default function App() {
     if(event==='workspace')workspace.refresh()
     if(event==='profile'&&payload)polaris.setProfile(payload)
     if(event==='file')updateAssistant(assistantId.current,m=>({files:[...(m.files||[]),payload]}))
-    if (event === 'progress') { streamContentRef.current = payload.content || ''; updateAssistant(assistantId.current, m => ({ content: payload.content, progress: payload.text,activity:payload.activity||m.activity })) }
+    if (event === 'progress') {
+      const incoming = payload.content || ''
+      const streamingActive = Boolean(pendingDelta.current && pendingDelta.current.token === token && pendingDelta.current.id === assistantId.current)
+      if (!streamingActive && incoming.length >= streamContentRef.current.length) {
+        streamContentRef.current = incoming
+        updateAssistant(assistantId.current, m => ({ content: incoming, progress: payload.text, activity: payload.activity || m.activity }))
+      } else {
+        updateAssistant(assistantId.current, m => ({ progress: payload.text, activity: payload.activity || m.activity }))
+      }
+    }
     if (event === 'tool_start') updateAssistant(assistantId.current, m => ({ tools: [...m.tools, payload] }))
     if (event === 'tool_end') updateAssistant(assistantId.current, m => ({ tools: m.tools.map(t => t.id === payload.tool.id ? payload.tool : t), sources: payload.sources }))
     if (event === 'artifact') updateAssistant(assistantId.current, m => {
@@ -450,14 +524,34 @@ export default function App() {
     if (event === 'context') setChat(c => ({ ...c, context: payload }))
     if (event === 'usage') { if (payload.context) setChat(c => ({ ...c, context: payload.context })); updateAssistant(assistantId.current, () => ({ usage: payload.turn })); setUsage(payload.total) }
     if (event === 'done') {
-      const completed=payload.message||payload.chat?.messages.at(-1),readResult=isFollowing()&&!completed?.content&&completed?.artifacts?.length
-      if(readResult)scrollFollow.scrollIntent(-1)
-      if (payload.chat) setChat(payload.chat)
-      else { updateAssistant(assistantId.current, () => payload.message); setChat(c => ({ ...c, usage: payload.usage })) }
-      if(readResult)requestAnimationFrame(()=>{
-        if(token!==view.current)return
-        scrollFollow.scrollToLastResult()
-      })
+      const completed = payload.message || payload.chat?.messages.at(-1)
+      const finalContent = completed?.content || ''
+      const canSmoothDrain = Boolean(
+        pendingDelta.current &&
+        pendingDelta.current.token === token &&
+        pendingDelta.current.id === assistantId.current &&
+        pendingDelta.current.shownLen < finalContent.length &&
+        typeof document !== 'undefined' && !document.hidden &&
+        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      )
+      if (canSmoothDrain) {
+        streamContentRef.current = finalContent
+        pendingDelta.current.target = finalContent
+        if (pendingDoneRef.current) {
+          clearTimeout(pendingDoneRef.current.timer)
+          pendingDoneRef.current.resolve?.()
+        }
+        let resolveDrain
+        const promise = new Promise(resolve => { resolveDrain = resolve })
+        const timer = setTimeout(() => { flushDelta(true) }, 3200)
+        pendingDoneRef.current = { payload, token, promise, resolve: resolveDrain, timer }
+        if (deltaFrame.current == null) {
+          deltaFrame.current = requestAnimationFrame(() => flushDelta(false))
+        }
+        return
+      }
+      flushDelta(true)
+      applyDone(payload, token)
     }
     if (event === 'error' && !payload.reconnect) {
       if (payload.chat) setChat(payload.chat)
@@ -470,6 +564,9 @@ export default function App() {
     await observeChat(id, (event, payload) => runEvent(event, payload, token), observer.current.signal)
   }
   async function finishRun(token) {
+    if (pendingDoneRef.current?.token === token) {
+      await pendingDoneRef.current.promise
+    }
     if (pendingSubmissionRef.current?.token === token) pendingSubmissionRef.current = null
     if (token === view.current) { sending.current = false; setBusy(false); setStopping(false); streamAbortRef.current = null; runStartedRef.current = false; cancelPending.current = false; activeChatIdRef.current = null }
     try { await refreshHistory() } catch { }
@@ -662,6 +759,10 @@ export default function App() {
   }
   async function stop() {
     if (!chat || stopping) return
+    if (pendingDoneRef.current) {
+      flushDelta(true)
+      return
+    }
     if (chat.id === 'pending-chat') { cancelPending.current = true; setStopping(true); return }
     setStopping(true)
     if (!runStartedRef.current) {

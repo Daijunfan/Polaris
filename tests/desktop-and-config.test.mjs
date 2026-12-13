@@ -147,6 +147,15 @@ test('startServer 支持 registerSignals:false 与幂等 close() 且卫生检查
     const health = await (await fetch(`${handle.address}/api/health`)).json()
     assert.equal(health.ok, true)
     assert.equal(health.vault_locked, false)
+
+    // Missing hashed JS chunk must return 404 JSON (never 200 index.html), and index.html must be no-store.
+    const missingAsset = await fetch(`${handle.address}/assets/nonexistent-stale-chunk.js`)
+    assert.equal(missingAsset.status, 404)
+    const indexRes = await fetch(`${handle.address}/`)
+    if (indexRes.status === 200) {
+      assert.match(indexRes.headers.get('cache-control') || '', /no-store/i)
+    }
+
     await handle.close()
     await handle.close() // idempotent
 
@@ -187,4 +196,8 @@ test('桌面端静态资源清单存在且 electron/preload.cjs 合法', () => {
   assert.match(mainSrc, /ipcMain\.handle\('polaris:open-export'/)
   assert.match(mainSrc, /ipcMain\.handle\('polaris:open-path'/)
   assert.match(mainSrc, /shell\.openPath\(targetPath\)/)
+  assert.match(mainSrc, /setProxy\(\{\s*mode:\s*'direct'\s*\}\)/)
+  assert.match(mainSrc, /clearCache\(\)/)
+  assert.match(mainSrc, /did-fail-load/)
+  assert.match(mainSrc, /loadMainWindowWithRetry/)
 })

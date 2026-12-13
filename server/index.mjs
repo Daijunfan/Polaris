@@ -250,40 +250,30 @@ export function createApplication({ data = loadData(), store = createStore(), co
         if (frontend) return frontend(req, res)
         const directory = path.resolve(staticDirectory), relative = decodeURIComponent(route), file = path.resolve(directory, '.' + relative)
         if ((file !== directory && !file.startsWith(directory + path.sep)) || relative.includes('\0')) return json(res, 404, { error: '未找到页面' })
-        const target = fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(directory, 'index.html')
+        const fileExists = fs.existsSync(file) && fs.statSync(file).isFile()
+        const isStaticAssetReq = relative.startsWith('/assets/') || /\.(?:js|mjs|css|map|svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|json)$/i.test(relative)
+        if (!fileExists && isStaticAssetReq) {
+          return json(res, 404, { error: '静态资源不存在，请刷新页面重试' })
+        }
+        const target = fileExists ? file : path.join(directory, 'index.html')
         if (!fs.existsSync(target)) return json(res, 503, { error: '前端尚未构建，请先运行 npm run build，或使用 npm run dev' })
-        const stream = fs.createReadStream(target)
-        let piped = false
-        const startPipe = () => {
-          if (piped || stream.destroyed) return
-          piped = true
+        try {
+          const body = await fs.promises.readFile(target)
           if (!res.headersSent) {
             res.writeHead(200, {
               'Content-Type': mime[path.extname(target)] || 'application/octet-stream',
-              'Cache-Control': target.endsWith('index.html') ? 'no-cache' : 'public, max-age=3600',
+              'Content-Length': body.length,
+              'Cache-Control': target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600',
             })
           }
-          stream.pipe(res)
+          res.end(body)
+        } catch (err) {
+          if (!res.headersSent) {
+            json(res, err?.code === 'ENOENT' ? 404 : 500, { error: '静态资源读取失败，请刷新重试' })
+          } else if (!res.destroyed) {
+            res.destroy()
+          }
         }
-        await new Promise(resolve => {
-          let settled = false
-          const done = () => { if (!settled) { settled = true; resolve() } }
-          stream.once('error', err => {
-            if (!res.headersSent) {
-              json(res, err?.code === 'ENOENT' ? 404 : 500, { error: '静态资源读取失败，请刷新重试' })
-            } else if (!res.destroyed) {
-              res.destroy()
-            }
-            done()
-          })
-          res.once('close', () => {
-            if (!stream.destroyed) stream.destroy()
-            done()
-          })
-          res.once('finish', done)
-          stream.once('open', startPipe)
-          stream.once('readable', startPipe)
-        })
         return
       }
       // This is a local, single-user app. Browser requests must come from this origin.

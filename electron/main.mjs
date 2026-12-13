@@ -22,6 +22,19 @@ let quittingCleanly = false
 let downloadHookRegistered = false
 const allowedDownloadPaths = new Set()
 const SAFE_LOCAL_EXPORT_URL_RE = /^\/api\/(?:exports|workbench\/reports)\/([\w-]+)$/
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function logDesktop(message, detail = '') {
+  try {
+    const logFile = path.join(app.getPath('userData'), 'polaris-desktop.log')
+    try {
+      const st = fs.statSync(logFile)
+      if (st.size > 256 * 1024) fs.truncateSync(logFile, 0)
+    } catch {}
+    const line = `[${new Date().toISOString()}] ${message}${detail ? ' | ' + detail : ''}\n`
+    fs.appendFileSync(logFile, line, 'utf8')
+  } catch {}
+}
 
 function registerAllowedPath(filePath) {
   if (!filePath) return
@@ -228,32 +241,102 @@ async function probeExistingPolaris(url, expectedDirHash) {
   }
 }
 
-async function bootEmbeddedServer() {
+async function bootEmbeddedServer({ preferOwn = false } = {}) {
   const preferredPort = Number(process.env.PORT || 3210)
   const expectedHash = dataDirHash()
-  try {
-    return await startServer({ port: preferredPort, registerSignals: false })
-  } catch (error) {
-    if (error?.code === 'DATA_DIR_LOCKED') {
-      const candidateUrls = [
-        error.owner?.address,
-        preferredPort ? `http://127.0.0.1:${preferredPort}` : null,
-      ].filter(Boolean)
-      for (const candidate of candidateUrls) {
-        if (await probeExistingPolaris(candidate, expectedHash)) {
-          return { address: candidate, reused: true, close: async () => {} }
+  let lastError = null
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      const started = await startServer({ port: preferredPort, registerSignals: false })
+      logDesktop('bootEmbeddedServer started', started.address)
+      return started
+    } catch (error) {
+      lastError = error
+      logDesktop('bootEmbeddedServer attempt failed', `attempt=${attempt + 1} code=${error?.code || ''} msg=${error?.message || error}`)
+      if (error?.code === 'DATA_DIR_LOCKED') {
+        const candidateUrls = [
+          error.owner?.address,
+          preferredPort ? `http://127.0.0.1:${preferredPort}` : null,
+        ].filter(Boolean)
+        if (!preferOwn && attempt >= 1) {
+          for (const candidate of candidateUrls) {
+            if (await probeExistingPolaris(candidate, expectedHash)) {
+              await sleep(220)
+              if (await probeExistingPolaris(candidate, expectedHash)) {
+                logDesktop('bootEmbeddedServer reused existing server', candidate)
+                return { address: candidate, reused: true, close: async () => {} }
+              }
+            }
+          }
         }
+        await sleep(350)
+        continue
+      }
+      if (error?.code === 'EADDRINUSE' && preferredPort !== 0) {
+        const candidate = `http://127.0.0.1:${preferredPort}`
+        if (!preferOwn && await probeExistingPolaris(candidate, expectedHash)) {
+          await sleep(220)
+          if (await probeExistingPolaris(candidate, expectedHash)) {
+            logDesktop('bootEmbeddedServer reused port server', candidate)
+            return { address: candidate, reused: true, close: async () => {} }
+          }
+        }
+        const ephemeral = await startServer({ port: 0, registerSignals: false })
+        logDesktop('bootEmbeddedServer started ephemeral port', ephemeral.address)
+        return ephemeral
       }
       throw error
     }
-    if (error?.code === 'EADDRINUSE' && preferredPort !== 0) {
-      const candidate = `http://127.0.0.1:${preferredPort}`
-      if (await probeExistingPolaris(candidate, expectedHash)) {
-        return { address: candidate, reused: true, close: async () => {} }
+  }
+  throw lastError || new Error('无法启动本地北极星服务')
+}
+
+async function loadMainWindowWithRetry(win) {
+  let lastError = null
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (win.isDestroyed()) return
+    try {
+      await win.loadURL(serverAddress)
+      logDesktop('loadURL succeeded', `${serverAddress} (attempt ${attempt + 1})`)
+      return
+    } catch (error) {
+      if (win.isDestroyed()) return
+      // ERR_ABORTED (-3) happens on harmless navigation superseding (e.g. reload/redirect).
+      if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return
+      lastError = error
+      logDesktop('loadURL failed', `attempt=${attempt + 1} code=${error?.code || ''} msg=${error?.message || error}`)
+      if (serverHandle?.reused) {
+        try {
+          serverHandle = await bootEmbeddedServer({ preferOwn: true })
+          serverAddress = serverHandle.address
+        } catch (rebootErr) {
+          logDesktop('reboot after reused server failure failed', String(rebootErr?.message || rebootErr))
+        }
       }
-      return startServer({ port: 0, registerSignals: false })
+      await sleep(350 * (attempt + 1))
     }
-    throw error
+  }
+  if (win.isDestroyed()) return
+  const detail = String(lastError?.message || lastError || '无法加载本地界面')
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'error',
+    title: '北极星 Polaris 界面加载失败',
+    message: '北极星 Polaris 界面加载失败',
+    detail: `${detail}\n\n若本地代理或旧进程阻塞了 127.0.0.1 连接，可点击“重试加载”自动恢复。`,
+    buttons: ['重试加载', '退出'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  if (response === 0 && !win.isDestroyed()) {
+    try {
+      if (serverHandle?.reused) {
+        serverHandle = await bootEmbeddedServer({ preferOwn: true })
+        serverAddress = serverHandle.address
+      }
+    } catch {}
+    await loadMainWindowWithRetry(win)
+  } else if (!win.isDestroyed()) {
+    app.quit()
   }
 }
 
@@ -320,12 +403,20 @@ function createMainWindow() {
     if (mainWindow === win) mainWindow = null
   })
 
-  mainWindow = win
-  win.loadURL(serverAddress).catch(error => {
-    if (!win.isDestroyed()) {
-      dialog.showErrorBox('北极星 Polaris 界面加载失败', String(error?.message || error || '无法加载本地界面'))
+  let failReloads = 0
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return
+    logDesktop('did-fail-load', `code=${errorCode} desc=${errorDescription} url=${validatedURL}`)
+    if (failReloads < 3 && serverAddress) {
+      failReloads += 1
+      setTimeout(() => {
+        if (!win.isDestroyed()) win.loadURL(serverAddress).catch(() => {})
+      }, 400 * failReloads)
     }
   })
+
+  mainWindow = win
+  void loadMainWindowWithRetry(win)
   return win
 }
 
@@ -394,6 +485,10 @@ ipcMain.handle('polaris:open-export', async (_event, payload = {}) => {
 if (gotLock) {
   app.whenReady().then(async () => {
     try {
+      // Renderer only connects to localhost (127.0.0.1); bypass system proxy so Clash/V2Ray/corporate proxies never block UI boot.
+      await session.defaultSession.setProxy({ mode: 'direct' }).catch(() => {})
+      // Clear stale HTTP cache across app upgrades so hashed JS chunks never mismatch cached index.html.
+      await session.defaultSession.clearCache().catch(() => {})
       setupMenu()
       setupDownloads()
       void pruneOpenCacheDir()
@@ -401,6 +496,7 @@ if (gotLock) {
       serverAddress = serverHandle.address
       createMainWindow()
     } catch (error) {
+      logDesktop('startup fatal error', String(error?.stack || error?.message || error))
       dialog.showErrorBox('北极星 Polaris 启动失败', String(error?.message || error || '未知错误'))
       app.quit()
     }
@@ -409,6 +505,10 @@ if (gotLock) {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 && serverAddress) {
       createMainWindow()
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
     }
   })
 

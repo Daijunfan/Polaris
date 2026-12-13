@@ -39,7 +39,7 @@ export async function startMockProvider() {
     if(question.includes('逐步进度验收'))await new Promise(resolve=>setTimeout(resolve,1000))
     let answer=''
     const chunk = delta => {answer+=delta.content||'';res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: null }] })}\n\n`)}
-    const done = () => { if(!summarizing&&!reviewing&&!delivering&&answer)for(const message of body.messages.filter(message=>message.role==='user'))plans.set(message.content,answer);res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`); res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 30 } } })}\n\n`); res.end('data: [DONE]\n\n') }
+    const done = () => { if(!summarizing&&!reviewing&&!delivering&&answer)for(const message of body.messages.filter(message=>message.role==='user')){plans.set(message.content,answer);try{const q=JSON.parse(message.content).question;if(q)plans.set(q,answer)}catch{}}res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`); res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 30 } } })}\n\n`); res.end('data: [DONE]\n\n') }
     if (body.reasoning_effort && body.reasoning_effort !== 'none') chunk({ reasoning_content: 'PRIVATE_REASONING_TEST' })
     if(reviewing) {
       const payload=JSON.parse(question),repair=payload.questions.some(text=>text.includes('自动纠正核对'))
@@ -50,7 +50,7 @@ export async function startMockProvider() {
       chunk({ content: '已确认：初试中位分349，来源S2；查询结果t1仍可复用。保留用户原有学院、实习及不保证录取的约束。未完成事项：继续查询、核对目标并提交最终结果。' }); done(); return
     }
     if(delivering&&!question.includes('模拟持续输出')&&!question.includes('模拟慢速')&&!question.includes('模拟断流')) {
-      const payload=JSON.parse(question),text=payload.approved_plan||plans.get(payload.question)
+      const payload=JSON.parse(question),text=payload.approved_plan||plans.get(payload.question)||'已按真实资料整理完成。'
       if(payload.question.includes('重新生成保留验收')&&!regenerationFailures.has(payload.question))regenerationFailures.set(payload.question,2)
       for(const part of text.match(/[\s\S]{1,12}/g)||[]) {
         chunk({content:part})
