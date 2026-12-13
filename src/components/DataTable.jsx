@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Columns3, Download, List, Search, Star, Table2, X } from 'lucide-react'
 import { columnLabel, display, formatAcademicSummary, formatDisciplineText, formatTableField, internalColumn, isMissing, isStatusColumn, numericColumn, statusInfo,csvText } from '../presentation.js'
 import {api,downloadFile} from '../api.js'
@@ -9,6 +9,7 @@ import {usePolaris} from '../insights.jsx'
 import {FlagChips,MatchRing,DuelPanel} from './MentorInsight.jsx'
 import ExportMenu from './ExportMenu.jsx'
 import { useToast } from '../toast.jsx'
+import { isElectronDesktop } from '../utils/keyboard.js'
 import {IdCard} from 'lucide-react'
 
 const factLabels={management:'管理',internship:'实习',graduation:'论文与毕业',stipend_text:'劳务补助',personal_directions:'个人方向',directions:'团队方向',mentor_note:'个人情况',matched_topics:'匹配方向',topic_evidence:'相关依据',academic_summary:'学术概览',enrollment_signal:'生源选择'}
@@ -47,23 +48,63 @@ function TextCell({ value, content, preview=value }) {
   </details>
 }
 
-export default function DataTable({ rows, columns, pageSize = 8, renderCell, caption, layout = 'auto',purpose }) {
+export default function DataTable({ rows, columns, pageSize = 8, renderCell, caption, layout = 'auto', purpose, streaming = false, expectedRows = null }) {
   const workspace=useWorkspace(),polaris=usePolaris(),toast=useToast()
   const [page, setPage] = useState(0), [sort, setSort] = useState(null), [width, setWidth] = useState(0), [chosen, setChosen] = useState(null)
   const [query,setQuery] = useState(''), [size,setSize] = useState(pageSize)
+  const deferredQuery = useDeferredValue(query)
   const [selected,setSelected] = useState([]),[compareOpen,setCompareOpen] = useState(false)
   const root = useRef()
-  const visible = useMemo(() => columns.filter(c => !internalColumn(c)).map(c => ({ ...c, numeric: numericColumn(c, rows), fractionDigits: rows.some(row => typeof row[c.key] === 'number' && !Number.isInteger(row[c.key])) || /^(score_reexam|score_total|score_first_mean|score_first_median)$/.test(c.key) ? 2 : 0 })), [columns, rows])
+  const effectiveTotal = Math.max(rows.length, Number.isFinite(expectedRows) ? expectedRows : 0)
+  const sampleRows = useMemo(() => (rows.length > 60 ? rows.slice(0, 60) : rows), [rows])
+  const visible = useMemo(
+    () =>
+      columns
+        .filter(c => !internalColumn(c))
+        .map(c => ({
+          ...c,
+          numeric: c.type === 'number' || numericColumn(c, sampleRows),
+          fractionDigits:
+            sampleRows.some(row => typeof row[c.key] === 'number' && !Number.isInteger(row[c.key])) ||
+            /^(score_reexam|score_total|score_first_mean|score_first_median)$/.test(c.key)
+              ? 2
+              : 0,
+        })),
+    [columns, sampleRows],
+  )
   const studentColumn=visible.find(c=>c.key==='student_name'||columnLabel(c)==='学生姓名')
   const nameColumn = studentColumn || visible.find(c => /^(?:mentor_name|name)$/.test(c.key) || columnLabel(c) === '导师') || visible[0]
-  const attributes = visible.filter(c => c !== nameColumn)
-  const comparison = !studentColumn && rows.length > 1 && rows.length <= 4 && visible.length >= 5 && nameColumn && !nameColumn.numeric && new Set(rows.map(row=>row[nameColumn.key])).size===rows.length
+  const attributes = useMemo(() => visible.filter(c => c !== nameColumn), [visible, nameColumn])
+  const comparison = useMemo(
+    () =>
+      Boolean(
+        !studentColumn &&
+        effectiveTotal > 1 &&
+        effectiveTotal <= 4 &&
+        visible.length >= 5 &&
+        nameColumn &&
+        !nameColumn.numeric &&
+        new Set(rows.map(row => row[nameColumn.key])).size === rows.length,
+      ),
+    [studentColumn, effectiveTotal, visible.length, nameColumn, rows],
+  )
+  const hasSearch = Boolean(deferredQuery.trim())
+  const searchableRows = useMemo(() => {
+    if (!hasSearch) return null
+    return rows.map(row => {
+      const mentorInfo = polaris.lookup(row)
+      const nameText = nameColumn && !nameColumn.numeric ? display(row[nameColumn.key], nameColumn).toLocaleLowerCase() : ''
+      const fullText = visible.map(column => formatRowField(row, column, mentorInfo).toLocaleLowerCase()).join('\n')
+      return { row, nameText, fullText }
+    })
+  }, [hasSearch, rows, visible, nameColumn, polaris.lookup])
   const filtered = useMemo(() => {
-    const term=query.trim().toLocaleLowerCase()
-    if(!term)return rows
-    const exact=!nameColumn?.numeric?rows.filter(row=>display(row[nameColumn.key],nameColumn).toLocaleLowerCase()===term):[]
-    return exact.length?exact:rows.filter(row=>visible.some(column=>formatRowField(row,column,polaris.lookup(row)).toLocaleLowerCase().includes(term)))
-  }, [rows,visible,query,nameColumn,polaris.lookup])
+    const term = deferredQuery.trim().toLocaleLowerCase()
+    if (!term || !searchableRows) return rows
+    const exact = !nameColumn?.numeric ? searchableRows.filter(entry => entry.nameText === term).map(entry => entry.row) : []
+    if (exact.length) return exact
+    return searchableRows.filter(entry => entry.fullText.includes(term)).map(entry => entry.row)
+  }, [rows, searchableRows, deferredQuery, nameColumn])
   const sorted = useMemo(() => !sort ? filtered : filtered.toSorted((a, b) => {
     const x = a[sort.key], y = b[sort.key]
     if (isMissing(x)) return isMissing(y) ? 0 : 1
@@ -72,20 +113,47 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
     return sort.order === 'asc' ? cmp : -cmp
   }), [filtered, sort])
   const pages = Math.max(1, Math.ceil(sorted.length / size)), current = Math.min(page, pages - 1), shown = sorted.slice(current * size, (current + 1) * size)
-  const preferredWidth = c => c === nameColumn ? 116 : c.numeric ? 108 : ['招生组', '专业代码'].includes(columnLabel(c)) ? 80 : isStatusColumn(c) ? 160 : rows.some(row => String(row[c.key] ?? '').length > 45) ? 240 : 160
-  const minimum = visible.reduce((n, c) => n + preferredWidth(c), 0)
+  const { widthByKey, minimum, flexible } = useMemo(() => {
+    const map = new Map()
+    let minSum = 0
+    let flexCol = null
+    let flexMaxLen = -1
+    for (const c of visible) {
+      let maxLen = 0
+      for (const row of sampleRows) {
+        const len = String(row[c.key] ?? '').length
+        if (len > maxLen) maxLen = len
+      }
+      const w = c === nameColumn ? 116 : c.numeric ? 108 : ['招生组', '专业代码'].includes(columnLabel(c)) ? 80 : isStatusColumn(c) ? 160 : maxLen > 45 ? 240 : 160
+      map.set(c.key, w)
+      minSum += w
+      if (!c.numeric && c !== nameColumn && maxLen > flexMaxLen) {
+        flexMaxLen = maxLen
+        flexCol = c
+      }
+    }
+    return { widthByKey: map, minimum: minSum, flexible: flexCol }
+  }, [visible, sampleRows, nameColumn])
+  const preferredWidth = c => widthByKey.get(c.key) ?? 160
+  const comparisonThreshold = effectiveTotal > 1 && effectiveTotal <= 4 ? 148 + effectiveTotal * 210 : 0
   useLayoutEffect(() => {
-    const thresholds=[640,148+rows.length*210,minimum]
-    const measure=value=>setWidth(previous=>previous>0&&thresholds.every(point=>(previous<point)===(value<point))?previous:value)
+    const thresholds = comparisonThreshold > 0 ? [640, comparisonThreshold, minimum] : [640, minimum]
+    const measure = value => setWidth(previous => previous > 0 && thresholds.every(point => (previous < point) === (value < point)) ? previous : value)
     measure(root.current.clientWidth)
-    const observer=new ResizeObserver(entries=>measure(entries[0].contentRect.width))
+    const observer = new ResizeObserver(entries => measure(entries[0].contentRect.width))
     observer.observe(root.current)
-    return()=>observer.disconnect()
-  },[minimum,rows.length])
-  const wideText = width > 0 && minimum > width && visible.some(c=>rows.some(r=>String(r[c.key]??'').length>80))
+    return () => observer.disconnect()
+  }, [minimum, comparisonThreshold])
+  const unknownStreamingTotal = Boolean(streaming && !Number.isFinite(expectedRows))
+  const stableComparison = Boolean(!unknownStreamingTotal && comparison)
+  const hasWideTextCell = useMemo(
+    () => visible.some(c => sampleRows.some(r => String(r[c.key] ?? '').length > 80)),
+    [visible, sampleRows],
+  )
+  const wideText = width > 0 && minimum > width && hasWideTextCell
   const ordinal=visible.find(column=>column.numeric&&ordinalColumn(column))
   const ranked=Boolean((!purpose||purpose==='recommendation')&&ordinal&&!studentColumn&&/^(name|mentor_name)$/.test(nameColumn?.key))
-  const singlePerson=rows.length===1&&!studentColumn&&/^(name|mentor_name)$/.test(nameColumn?.key)&&visible.length>=4&&purpose!=='statistics'
+  const singlePerson=!unknownStreamingTotal&&effectiveTotal===1&&!studentColumn&&/^(name|mentor_name)$/.test(nameColumn?.key)&&visible.length>=4&&purpose!=='statistics'
   const canCompare=layout==='auto'&&ranked
   const mentorIdentity=row=>JSON.stringify([row.name||row.mentor_name,row.college||''])
   const selectedRows=selected.map(row=>rows.find(current=>mentorIdentity(current)===mentorIdentity(row))||row)
@@ -94,9 +162,28 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
     try{if(workspace)await api('/workbench/comparison/check',{method:'POST',body:{mentors:selectedRows.map(mentorSelector)}});setCompareOpen(true)}
     catch(error){workspace?.fail(error)}
   }
-  const preferred = ranked?'ranking':singlePerson?'cards':!width || width < 640 ? 'cards' : comparison && width >= 148 + rows.length * 210 ? 'comparison' : ['comparison','statistics'].includes(purpose)?'table':wideText ? 'cards' : 'table'
+  const autoComparisonEligible = Boolean(stableComparison && width >= 148 + effectiveTotal * 210)
+  const stickyStreamTableRef = useRef(false)
+  if (streaming && !ranked && !singlePerson && width >= 640 && !autoComparisonEligible) {
+    stickyStreamTableRef.current = true
+  }
+  const lockStreamingTable = Boolean(!ranked && (streaming || stickyStreamTableRef.current))
+  const preferred = ranked
+    ? 'ranking'
+    : !width || width < 640
+      ? 'cards'
+      : lockStreamingTable
+        ? 'table'
+        : singlePerson
+          ? 'cards'
+          : autoComparisonEligible
+            ? 'comparison'
+            : ['comparison', 'statistics'].includes(purpose)
+              ? 'table'
+              : wideText
+                ? 'cards'
+                : 'table'
   const mode = layout === 'auto' ? chosen==='comparison'&&width<640?preferred:chosen||preferred : layout
-  const flexible = visible.filter(c => !c.numeric && c !== nameColumn).toSorted((a, b) => Math.max(0, ...rows.map(r => String(r[b.key] ?? '').length)) - Math.max(0, ...rows.map(r => String(r[a.key] ?? '').length)))[0]
   function cell(row, column) {
     const value = row[column.key], rawText = display(value, column), status = isStatusColumn(column) ? statusInfo(value) : null
     if((column.key==='url'||columnLabel(column)==='原始网页')&&publicWebUrl(value))return <a href={publicWebUrl(value)} target="_blank" rel="noopener noreferrer" className="table-source-link">查看原始网页 ↗</a>
@@ -150,22 +237,23 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
       {facts.length>0&&<dl className="rank-facts">{facts.map(column=>{const formatted=formatRowField(row,column,mentorInfo);return <div key={column.key}><dt>{columnLabel(column)}</dt><dd>{renderCell?.(row,column)??formatted}</dd></div>})}</dl>}
     </Tag></article>
   }
-  function recordCard(row){
+  function recordCard(row, index){
     const summary=singlePerson&&attributes.find(column=>column.role==='annotation')
     const info=!studentColumn&&/^(name|mentor_name)$/.test(nameColumn?.key)?polaris.lookup(row):null
-    return <section className={`record-card${studentColumn?' student-record':''}`} key={rows.indexOf(row)}><h4>{display(row[nameColumn.key],nameColumn)}{info&&<button className="record-dossier" onClick={()=>polaris.openMentor(row)} aria-label={'查看导师档案 '+display(row[nameColumn.key],nameColumn)}><IdCard size={13}/>档案</button>}</h4>
+    return <section className={`record-card${studentColumn?' student-record':''}`} key={row.__index ?? index}><h4>{display(row[nameColumn.key],nameColumn)}{info&&<button className="record-dossier" onClick={()=>polaris.openMentor(row)} aria-label={'查看导师档案 '+display(row[nameColumn.key],nameColumn)}><IdCard size={13}/>档案</button>}</h4>
       {info&&singlePerson&&<FlagChips insight={info} className="record-flags"/>}
       {summary&&!isMissing(row[summary.key])&&<p className="profile-summary">{display(row[summary.key],summary)}</p>}
       <dl>{attributes.filter(column=>column!==summary).map(column=><div className={`${column.numeric?'record-metric':''}${singlePerson&&formatRowField(row,column,info).length<36?' record-compact':''}`} key={column.key}><dt>{columnLabel(column)}</dt><dd>{cell(row,column)}</dd></div>)}</dl>
     </section>
   }
-  const modes = ranked?[['ranking',List,'推荐'],...(comparison&&width>=640?[['comparison',Columns3,'对比']]:[]),['table',Table2,'表格']]:width && width < 640 || wideText && !comparison ? [['cards', List, '列表'], ['table', Table2, '表格']] : comparison ? [['comparison', Columns3, '对比'], ['table', Table2, '表格']] : []
-  return <div className={`data-table-container layout-${mode}${width>0&&width<640?' is-compact':''}${singlePerson?' single-mentor':''}`} ref={root}>
-    {(rows.length>pageSize || layout==='auto'&&modes.length>0) && <div className="data-table-toolbar">
-      {rows.length>pageSize && <label className="table-search"><Search size={15}/><input aria-label="在表中查找" placeholder="查找表中内容" value={query} onChange={event=>{setQuery(event.target.value);setPage(0)}}/>{query.trim()&&<small className="table-search-count" aria-live="polite">{filtered.length} 条</small>}{query&&<button aria-label="清除表内查找" onClick={()=>{setQuery('');setPage(0)}}><X size={14}/></button>}</label>}
+  const showSearchToolbar = effectiveTotal > pageSize || rows.length > pageSize || Boolean(query)
+  const modes = ranked?[['ranking',List,'推荐'],...(stableComparison&&width>=640?[['comparison',Columns3,'对比']]:[]),['table',Table2,'表格']]:width && width < 640 || wideText && !stableComparison ? [['cards', List, '列表'], ['table', Table2, '表格']] : stableComparison ? [['comparison', Columns3, '对比'], ['table', Table2, '表格']] : []
+  return <div className={`data-table-container layout-${mode}${width>0&&width<640?' is-compact':''}${singlePerson?' single-mentor':''}${streaming?' is-streaming-artifact':''}`} ref={root}>
+    {(showSearchToolbar || layout==='auto'&&modes.length>0) && <div className="data-table-toolbar">
+      {showSearchToolbar && <label className="table-search"><Search size={15}/><input aria-label="在表中查找" placeholder="查找表中内容" value={query} onChange={event=>{setQuery(event.target.value);setPage(0)}}/>{query.trim()&&<small className="table-search-count" aria-live="polite">{filtered.length} 条</small>}{query&&<button aria-label="清除表内查找" onClick={()=>{setQuery('');setPage(0)}}><X size={14}/></button>}</label>}
       {layout === 'auto' && modes.length > 0 && <div className="data-layout-controls" role="group" aria-label="数据显示方式">{modes.map(([value, Icon, label]) => <button key={value} className={mode === value ? 'selected' : ''} onClick={() => setChosen(value)} aria-pressed={mode === value}><Icon size={14}/>{label}</button>)}</div>}
     </div>}
-    {canCompare&&selectedRows.length>0&&<div className="comparison-selection" role="region" aria-label="待对比导师"><span>已选 <b>{selectedRows.length}</b> 位<span className="selection-names">{selectedRows.map(row=>display(row[nameColumn.key],nameColumn)).join('、')}</span></span><div>{workspace&&<button className="selection-to-workspace" onClick={()=>workspace.mutate('/workbench/comparison','PATCH',{add:selectedRows.map(mentorSelector)}).then(()=>workspace.open('compare')).catch(()=>{})}>放入工作台</button>}<button className="selection-clear" onClick={()=>setSelected([])}>清空</button><button className="selection-compare" disabled={selectedRows.length<2} onClick={openComparison}><Columns3 size={14}/>对比{selectedRows.length>1?`这 ${selectedRows.length} 位`:''}</button></div></div>}
+    {canCompare&&selectedRows.length>0&&<div className="comparison-selection" role="region" aria-label="待对比导师"><span>已选 <b>{selectedRows.length}</b> 位<span className="selection-names">{selectedRows.map(row=>display(row[nameColumn.key],nameColumn)).join('、')}</span></span><div>{workspace&&<button className="selection-to-workspace" onClick={()=>workspace.mutate('/workbench/comparison','PATCH',{add:selectedRows.map(mentorSelector)}).then(()=>{toast.success(`已将 ${selectedRows.length} 位导师加入工作台对比名单`);if(selectedRows.length>=2)setCompareOpen(true)}).catch(()=>{})}>放入工作台对比</button>}<button className="selection-clear" onClick={()=>setSelected([])}>清空</button><button className="selection-compare" disabled={selectedRows.length<2} onClick={openComparison}><Columns3 size={14}/>对比{selectedRows.length>1?`这 ${selectedRows.length} 位`:''}</button></div></div>}
     {!sorted.length ? <div className="table-empty">{query?'表中没有匹配的记录':'没有符合条件的记录'}</div> : mode==='ranking'?<div className="ranking-list">{shown.map(rankRecord)}</div>:mode === 'comparison' ? <>{!studentColumn&&<DuelPanel rows={shown}/>}<div className="comparison-scroll" tabIndex={0} aria-label="导师对比，可滚动查看全部内容"><table className="comparison-table" style={{minWidth:136+shown.length*210}}>
       {caption && <caption className="sr-only">{caption}</caption>}
       <colgroup><col style={{width:136}}/>{shown.map((_, i) => <col key={i} style={{minWidth:210}}/>)}</colgroup>
@@ -176,10 +264,10 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
         {caption && <caption className="sr-only">{caption}</caption>}
         <colgroup>{visible.map(c => <col key={c.key} style={{ width: c === flexible ? undefined : preferredWidth(c) }}/>)}</colgroup>
         <thead><tr>{visible.map(c => <th key={c.key} className={`${c.numeric?'numeric':''}${c===nameColumn?' identity-cell':''}`} scope="col" aria-sort={sort?.key === c.key ? sort.order === 'asc' ? 'ascending' : 'descending' : 'none'}><button onClick={() => { setSort({ key:c.key,order:sort?.key===c.key&&sort.order==='asc'?'desc':'asc' });setPage(0) }} aria-label={`按${columnLabel(c)}排序`}><span>{columnLabel(c)}</span>{sort?.key===c.key ? sort.order==='asc'?<ArrowUp size={13}/>:<ArrowDown size={13}/>:<ArrowUpDown size={13} className="sort-idle"/>}</button></th>)}</tr></thead>
-        <tbody>{shown.map(row => <tr key={rows.indexOf(row)}>{visible.map(c => <td key={c.key} className={`${c.numeric?'numeric':''}${isMissing(row[c.key])?' missing':''}${c===nameColumn?' identity-cell':''}`} title={c.numeric&&row[c.key]!=null?String(row[c.key]):undefined}>{cell(row,c)}</td>)}</tr>)}</tbody>
+        <tbody>{shown.map((row, idx) => <tr key={row.__index ?? (current * size + idx)}>{visible.map(c => <td key={c.key} className={`${c.numeric?'numeric':''}${isMissing(row[c.key])?' missing':''}${c===nameColumn?' identity-cell':''}`} title={c.numeric&&row[c.key]!=null?String(row[c.key]):undefined}>{cell(row,c)}</td>)}</tr>)}</tbody>
       </table>
     </div>}
-    <div className="table-footer"><span>{query?`${filtered.length} / ${rows.length}`:rows.length} 条记录{mode==='table'&&minimum>width ? ' · 可展开查看完整表格' : ''}</span><div className="table-pagination">{rows.length>pageSize&&<label className="table-page-size"><span className="sr-only">每页记录数</span><select aria-label="每页记录数" value={size} onChange={event=>{setSize(Number(event.target.value));setPage(0)}}>{[...new Set([pageSize,25,50,rows.length])].filter(value=>value<=rows.length||value===pageSize).sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value===rows.length?'全部':`${value} 条 / 页`}</option>)}</select></label>}{pages>1&&<><span>{current*size+1}–{Math.min((current+1)*size,filtered.length)} / {filtered.length}</span><button aria-label="上一页" disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button><button aria-label="下一页" disabled={current===pages-1} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></button></>}</div></div>
-    {compareOpen&&<Dialog title="导师对比" className="expanded-table-modal comparison-modal" onClose={()=>setCompareOpen(false)}><div className="expanded-chart-toolbar"><span>{selectedRows.length} 位导师</span><div className="artifact-actions"><ExportMenu variant="compact" label="导出对比报告" ariaLabel="多格式导出导师对比" getPayload={format=>({kind:'comparison',format,mentors:selectedRows.map(mentorSelector),title:'所选导师对比分析报告'})} onSuccess={({filename})=>toast.success(`已导出 ${filename}`)} onError={err=>toast.error(err.message)} /><button className="text-button" onClick={()=>{downloadFile('所选导师对比.csv',csvText({rows:selectedRows,columns:columns.filter(column=>column.key!==ordinal?.key)}),'text/csv;charset=utf-8');toast.success('已导出所选导师对比.csv')}}><Download size={14}/>导出对比 CSV</button></div></div><DataTable rows={selectedRows} columns={columns.filter(column=>column.key!==ordinal?.key)} caption="所选导师对比" layout="comparison" pageSize={8}/></Dialog>}
+    <div className="table-footer"><span>{streaming ? <span className="streaming-table-badge" role="status"><i aria-hidden="true"/>{expectedRows != null ? `正在流式呈现 ${rows.length} / ${effectiveTotal} 条…` : `正在流式呈现 ${rows.length} 条…`}</span> : <>{query?`${filtered.length} / ${rows.length}`:rows.length} 条记录{mode==='table'&&minimum>width ? ' · 可展开查看完整表格' : ''}</>}</span><div className="table-pagination">{rows.length>pageSize&&<label className="table-page-size"><span className="sr-only">每页记录数</span><select aria-label="每页记录数" value={size} onChange={event=>{setSize(Number(event.target.value));setPage(0)}}>{[...new Set([pageSize,25,50,rows.length])].filter(value=>value<=rows.length||value===pageSize).sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value===rows.length?'全部':`${value} 条 / 页`}</option>)}</select></label>}{pages>1&&<><span>{current*size+1}–{Math.min((current+1)*size,filtered.length)} / {filtered.length}</span><button aria-label="上一页" disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button><button aria-label="下一页" disabled={current===pages-1} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></button></>}</div></div>
+    {compareOpen&&<Dialog title="导师对比" className="expanded-table-modal comparison-modal" onClose={()=>setCompareOpen(false)}><div className="expanded-chart-toolbar"><span>{selectedRows.length} 位导师</span><div className="artifact-actions"><ExportMenu variant="compact" label="导出对比报告" ariaLabel="多格式导出导师对比" getPayload={format=>({kind:'comparison',format,mentors:selectedRows.map(mentorSelector),title:'所选导师对比分析报告'})} onSuccess={({filename})=>toast.success(`已导出 ${filename}`)} onError={err=>toast.error(err.message)} /><button className="text-button" onClick={()=>{downloadFile('所选导师对比.csv',csvText({rows:selectedRows,columns:columns.filter(column=>column.key!==ordinal?.key)}),'text/csv;charset=utf-8');if(!isElectronDesktop())toast.success('已导出所选导师对比.csv')}}><Download size={14}/>导出对比 CSV</button></div></div><div className="comparison-modal-body"><DataTable rows={selectedRows} columns={columns.filter(column=>column.key!==ordinal?.key)} caption="所选导师对比" layout="comparison" pageSize={8}/></div></Dialog>}
   </div>
 }

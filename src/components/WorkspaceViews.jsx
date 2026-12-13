@@ -7,6 +7,7 @@ import { useTheme } from '../theme-hook.jsx'
 import { AgentMark } from './Polaris.jsx'
 import SidebarPane from './SidebarPane.jsx'
 import {ProfileBar} from './ProfileBar.jsx'
+import { isImeComposing } from '../utils/keyboard.js'
 
 export const Sidebar = memo(function Sidebar({ chats, chatId, usage, configured, open, collapsed, isMac = false, onCollapse, onClose, onNew, onSelect, onSearch, onRemove, onRename, onTrash, onSettings, onUsage, onShortcuts }) {
   const { resolved, toggleQuickTheme } = useTheme()
@@ -84,7 +85,7 @@ export const Composer = forwardRef(function Composer({ chat, config, colleges=[]
   return <div className="composer-area">
     <ProfileBar colleges={colleges}/>
     <form className={`composer ${busy ? 'generating' : ''}`} onSubmit={e => { e.preventDefault(); onSend() }}>
-      <textarea ref={ref} aria-label={`向${APP_NAME}提问`} aria-busy={loading} placeholder={loading?'载入对话…':continuing?'继续问，比如“第二位有什么坑？”':'问任何关于导师的问题，比如“不打卡还能实习的老师有哪些？”'} rows={continuing?1:2} value={text} maxLength={20000} disabled={!config||loading} onChange={e => onText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend() } }}/>
+      <textarea ref={ref} aria-label={`向${APP_NAME}提问`} aria-busy={loading} placeholder={loading?'载入对话…':continuing?'继续问，比如“第二位有什么坑？”':'问任何关于导师的问题，比如“不打卡还能实习的老师有哪些？”'} rows={continuing?1:2} value={text} maxLength={20000} disabled={!config||loading} onChange={e => onText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) { e.preventDefault(); onSend() } }}/>
       <div className="composer-bottom">
         {showLatest?<button type="button" className="composer-latest" onClick={onLatest} aria-label="回到最新消息"><ArrowDown size={14}/><span>最新消息</span></button>:busy&&text.trim()?<span className="composer-hint" role="status">草稿已保留，回答结束后可发送</span>:<span className="composer-shortcut"><kbd>Enter</kbd> 发送<span>·</span><kbd>Shift + Enter</kbd> 换行</span>}
         <div className="composer-actions">{config?.configured && <button type="button" className="context-button" aria-label="上下文与压缩设置" onClick={onExecution} title={`推理 · ${effortLabel(config.reasoningEffort || 'off')} · 输入 ${tokenNumber(tokens)} Token · 压缩阈值 ${tokenNumber(threshold)} Token`}><SlidersHorizontal size={12}/><span><span className="context-reasoning-label">推理·{effortLabel(config.reasoningEffort || 'off')} · </span>上下文 {compactNumber(tokens)} / {compactNumber(config.contextWindow)}</span></button>}{busy ? <button type="button" className="send-button stop-button" aria-label="停止生成" title="停止生成" disabled={stopping} onClick={onStop}>{stopping ? <LoaderCircle className="spin" size={17}/> : <Square size={12} fill="currentColor"/>}</button> : <button className="send-button" type="submit" disabled={!text.trim() || !config||loading} aria-label="发送问题" title="发送（Enter）"><ArrowUp size={18}/></button>}</div>

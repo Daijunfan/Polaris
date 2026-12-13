@@ -50,7 +50,13 @@ function ConnectionForm({ config, onSaved }) {
 
   function applyPreset(preset) {
     setError(''); setTestResult(null)
-    if (preset.id === 'custom') return
+    if (preset.id === 'custom') {
+      setBaseUrl('')
+      setModels([])
+      lastModelsHost.current = ''
+      setTimeout(() => document.getElementById('api-url')?.focus(), 0)
+      return
+    }
     setBaseUrl(preset.baseUrl)
     const nextHost = hostOf(preset.baseUrl)
     if (nextHost && nextHost !== lastModelsHost.current) {

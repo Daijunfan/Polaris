@@ -1,158 +1,62 @@
-import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import Ajv from 'ajv'
 import {
   PRESET_META,
   buildArtifactDocument,
-  buildChatDocument,
   buildComparisonDocument,
   buildCustomDocument,
   buildDossierDocument,
-  buildFromMentors,
   buildInsights,
+  exportChatPayload,
   exportDocument,
+  exportMentorsPayload,
   resolvePresetFilter,
 } from '../lib/export/index.js'
+import { stripPrivateNoteColumnsFromArtifact } from '../lib/export/shared.js'
 import { MENTOR_FILTER_MAP } from '../lib/mentor-filters.js'
 import { matchScore } from '../lib/match.js'
-import { mentorComparisonFields } from '../lib/fields.js'
-import { publicSource } from '../lib/presentation.js'
-import { renameWithRetry } from './store.js'
+import { fieldLabels, mentorComparisonFields } from '../lib/fields.js'
+import { publicMessages, publicSource } from '../lib/presentation.js'
+import { sanitizeFilename } from '../lib/formatting.js'
+import { KNOWN_MENTOR_COLUMNS, isMentorSchemaTable, resolveMentorSelector } from '../lib/mentor-directory.js'
+import {
+  exportToolDefinition,
+  validateExportAction,
+  validateExportArgs,
+} from './export-tool-def.js'
 
-const SUPPORTED_FORMATS = ['xlsx', 'pdf', 'docx', 'md', 'html', 'csv']
-const SUPPORTED_PRESETS = Object.keys(PRESET_META)
+export { exportToolDefinition, validateExportAction }
 
-export const exportToolDefinition = {
-  type: 'function',
-  function: {
-    name: 'export_file',
-    description:
-      '将查询结果、推荐名单、特定条件筛选导师（如5星高口碑、零风险、可实习不打卡、可指导博士、某学院/某方向）、收藏候选库、导师对比、单人导师档案、或本轮自定义分析/套磁方案导出为可供用户一键下载的文件。支持 Excel(.xlsx)、PDF(.pdf)、Word(.docx)、Markdown(.md)、HTML(.html) 与 CSV(.csv)；暂不支持 PPT/PPTX。用户要求导出任何格式或结果时立即调用，生成持久下载卡片。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        format: {
-          type: 'string',
-          enum: SUPPORTED_FORMATS,
-          description: '目标文件格式，默认 xlsx；不支持 ppt/pptx。',
-        },
-        kind: {
-          type: 'string',
-          enum: ['preset', 'mentors', 'comparison', 'dossier', 'artifact', 'chat', 'custom'],
-          description: '导出内容类型，可根据参数自动推断。',
-        },
-        preset: {
-          type: 'string',
-          enum: SUPPORTED_PRESETS,
-          description: '快捷预设类型：five_star(5星导师)、zero_risk(零风险)、internship_no_clock(可实习不打卡)、doctoral(可导博)、library(我的候选库)、comparison(当前对比)、all(全部导师)。',
-        },
-        from: {
-          type: 'string',
-          description: '已有 query 或 search 工具结果引用 ref（如 t1），直接导出该结果行。',
-        },
-        mentors: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 2000,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              key: { type: 'string' },
-              name: { type: 'string' },
-              college: { type: 'string' },
-            },
-          },
-          description: '指定要导出的导师列表（可传 key 或 name/college）。',
-        },
-        name: {
-          type: 'string',
-          maxLength: 120,
-          description: '报告标题或自定义导出文件名（不含后缀亦可）。',
-        },
-        scope: {
-          type: 'string',
-          enum: ['library', 'comparison'],
-          description: '工作台范围：library 候选库 / comparison 当前对比。',
-        },
-        filters: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '速查筛选条件 ID，如 rating_5、zero_risk、internship_ok、no_clock、doctoral、no_paper、personal、high_pay 等。',
-        },
-        colleges: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '限定学院名称列表。',
-        },
-        query: {
-          type: 'string',
-          description: '关键词检索（姓名、方向、课题组）。',
-        },
-        direction_mode: {
-          type: 'string',
-          enum: ['and', 'or'],
-        },
-        content: {
-          type: 'string',
-          description: '用于 custom 导出的 Markdown 正文（如定制分析、套磁邮件、个人建议）。',
-        },
-        tables: {
-          type: 'array',
-          items: { type: 'object' },
-          description: '用于 custom 导出的结构化表格数组。',
-        },
-        include_notes: {
-          type: 'boolean',
-          description: '是否附带用户个人备注与联系进度，默认 true。',
-        },
-      },
-      required: ['format'],
-    },
-  },
-}
-
-const validateExportArgs = new Ajv({ strict: false }).compile(exportToolDefinition.function.parameters)
-
-export function validateExportAction(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('导出参数必须是对象')
+export function buildWorkspaceReportExportPayload(input = {}, { forTool = false } = {}) {
+  const hasExplicitKeys = Array.isArray(input.keys)
+  const hasExplicitMentors = Array.isArray(input.mentors)
+  const hasKeys = hasExplicitKeys && input.keys.length > 0
+  const hasMentors = hasExplicitMentors && input.mentors.length > 0
+  const hasFrom = typeof input.from === 'string' && input.from.trim().length > 0
+  const explicit = hasExplicitKeys || hasExplicitMentors || hasFrom
+  const scope = input.scope === 'library' ? 'library' : 'comparison'
+  const payload = {
+    format: input.format,
+    kind: scope === 'library' ? (explicit ? 'mentors' : 'preset') : 'comparison',
+    scope,
+    ...(scope === 'library' && !explicit ? { preset: 'library' } : {}),
+    ...(hasFrom ? { from: input.from.trim() } : {}),
+    ...(hasExplicitMentors ? { mentors: input.mentors } : {}),
+    ...(Array.isArray(input.fields) && input.fields.length ? { fields: input.fields } : {}),
+    ...(input.name ? { name: input.name } : {}),
+    ...(input.include_notes !== undefined ? { include_notes: input.include_notes } : {}),
   }
-  const format = String(input.format ?? 'xlsx').toLowerCase().trim()
-  if (format === 'ppt' || format === 'pptx') {
-    throw new Error('暂不支持导出 PPT/PPTX 格式，请选择 Excel (.xlsx)、PDF (.pdf)、Word (.docx) 或 Markdown (.md)')
+  if (!forTool) {
+    if (input.snapshot) payload.snapshot = input.snapshot
+    if (hasExplicitKeys) payload.keys = input.keys
+    if (input.title || !payload.name) payload.title = input.title || (scope === 'library' ? '导师候选库' : '导师对比报告')
   }
-  if (!SUPPORTED_FORMATS.includes(format)) {
-    throw new Error(`不支持的导出格式：${format || '空'}（支持 ${SUPPORTED_FORMATS.join(' / ')}）`)
-  }
+  return payload
 }
 
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
-}
-
-function writeBinaryAtomic(target, body) {
-  const dir = path.dirname(target)
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const tmp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-  try {
-    const buf = Buffer.isBuffer(body)
-      ? body
-      : body instanceof Uint8Array
-        ? Buffer.from(body)
-        : Buffer.from(String(body ?? ''), 'utf8')
-    fs.writeFileSync(tmp, buf, { mode: 0o600 })
-    renameWithRetry(tmp, target)
-  } catch (error) {
-    try { fs.unlinkSync(tmp) } catch {}
-    throw error
-  }
-}
-
-function writeJsonAtomic(target, value) {
-  writeBinaryAtomic(target, JSON.stringify(value, null, 2))
 }
 
 function collectSourcesForRows(rows, data) {
@@ -185,49 +89,79 @@ function filterLabelList({ filters = [], colleges = [], query = '' } = {}) {
   return labels
 }
 
-function resolveMentorEntry(selector, insightState, workbench, data) {
-  const { byKey, mentors, list } = insightState
-  if (typeof selector === 'string') {
-    const hit = byKey.get(selector)
-    if (hit) return hit
+const EXTRA_SUPPORTED_MENTOR_FIELDS = new Set([
+  'match_score', 'contact_email', 'email', 'homepage', 'url',
+  'score_first_min', 'exam_ratio', 'recommended_ratio', 'personal_note',
+])
+
+function validateRequestedMentorFields(fields, rows) {
+  if (!Array.isArray(fields) || !fields.length) return
+  const unsupported = fields.filter(key => {
+    if (typeof key !== 'string' || !key) return true
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) return false
+    if (KNOWN_MENTOR_COLUMNS.has(key) || Object.hasOwn(fieldLabels, key) || EXTRA_SUPPORTED_MENTOR_FIELDS.has(key)) return false
+    return !rows.some(r => r && typeof r === 'object' && Object.hasOwn(r, key))
+  })
+  if (unsupported.length) {
+    throw new Error(`不支持的导出字段：${unsupported.join('、')}`)
   }
-  if (selector && typeof selector === 'object') {
-    if (selector.key && byKey.has(selector.key)) return byKey.get(selector.key)
-    const name = normalizeText(selector.name || selector.mentor_name)
-    const college = normalizeText(selector.college)
-    if (college && name && Object.hasOwn(mentors, `${college}:${name}`)) {
-      return mentors[`${college}:${name}`]
-    }
-    if (name) {
-      const candidates = list.filter(m => m.name === name && (!college || m.college === college || m.college?.includes(college)))
-      if (candidates.length === 1) return candidates[0]
-      if (candidates.length > 1) return candidates[0]
-    }
+}
+
+function describeSelector(sel) {
+  if (typeof sel === 'string') return sel
+  if (sel && typeof sel === 'object') {
+    return sel.name || sel.mentor_name || sel.key || sel.mentor_id || JSON.stringify(sel)
   }
-  if (workbench && selector && typeof selector === 'object' && (selector.key || selector.name)) {
+  return String(sel)
+}
+
+function resolveMentorEntry(selector, insightState, workbench, data, { allowAmbiguous = false } = {}) {
+  const hit = resolveMentorSelector(selector, insightState, { allowAmbiguous, data })
+  if (hit) return hit
+  if (workbench && selector && typeof selector === 'object' && (selector.key || selector.mentor_id)) {
     try {
-      const detail = selector.key ? workbench.detail(selector.key) : null
+      const detail = workbench.detail(selector.key || selector.mentor_id)
       if (detail) return detail
     } catch {}
   }
-  const rawMentors = Array.isArray(data?.mentors) ? data.mentors : []
-  if (selector && typeof selector === 'object' && selector.name) {
-    const found = rawMentors.find(m => m.name === selector.name && (!selector.college || m.college === selector.college))
-    if (found) return found
-  }
   return null
+}
+
+function resolveExplicitSelectors(selectors, insightState, workbench, data, { hydrateDetail = false } = {}) {
+  if (!Array.isArray(selectors) || selectors.length === 0) {
+    throw new Error('请至少指定 1 位导师')
+  }
+  const resolved = []
+  for (const sel of selectors) {
+    const hit = resolveMentorEntry(sel, insightState, workbench, data)
+    if (!hit) {
+      throw new Error(`未找到指定导师：${describeSelector(sel)}`)
+    }
+    if (hydrateDetail && workbench && hit.key) {
+      try {
+        resolved.push({ ...hit, ...workbench.detail(hit.key) })
+        continue
+      } catch {}
+    }
+    resolved.push(hit)
+  }
+  return resolved
 }
 
 function inferKind(input, runtime) {
   if (input.kind) return input.kind
   if (input.preset) return 'preset'
-  if (input.artifacts || input.artifact) return 'artifact'
+  if (input.artifacts || input.artifact || input.artifactId) return 'artifact'
   if (input.chatId || input.chat) return 'chat'
   if (input.snapshot || input.scope === 'comparison') return 'comparison'
-  if (input.scope === 'library') return 'preset'
   if (input.content || input.tables) return 'custom'
-  if (input.from && runtime?.tables?.[input.from]) return 'mentors'
+  if (input.from) {
+    const refTable = runtime?.tables?.[input.from]
+    if (!refTable) return 'from_ref'
+    return isMentorSchemaTable(refTable) ? 'mentors' : 'artifact'
+  }
   if (Array.isArray(input.keys) || Array.isArray(input.mentors)) return 'mentors'
+  if (input.scope === 'library') return 'preset'
   if (Array.isArray(input.filters) || Array.isArray(input.colleges) || normalizeText(input.query)) return 'mentors'
   return 'preset'
 }
@@ -247,10 +181,67 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
   }
 
   const exportsDir = () => path.join(store.dir, 'exports')
+  let pruneRunning = false
 
-  function saveExport({ body, type, extension, filename, count = null, kind = 'export', title = '' }) {
+  async function writeFileAtomicAsync(filePath, content) {
+    const dir = path.dirname(filePath)
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 })
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`
+    try {
+      await fsp.writeFile(tmp, content, { mode: 0o600 })
+      await fsp.rename(tmp, filePath)
+    } catch (error) {
+      await fsp.rm(tmp, { force: true }).catch(() => {})
+      throw error
+    }
+  }
+
+  async function pruneOldExports(maxEntries = 120) {
+    if (pruneRunning) return
+    pruneRunning = true
+    try {
+      const dir = exportsDir()
+      let names
+      try {
+        names = await fsp.readdir(dir)
+      } catch {
+        return
+      }
+      const metaNames = names.filter(name => name.endsWith('.meta.json'))
+      if (metaNames.length <= maxEntries) return
+      const metas = (await Promise.all(
+        metaNames.map(async name => {
+          const full = path.join(dir, name)
+          try {
+            const stat = await fsp.stat(full)
+            return { name, full, mtimeMs: stat.mtimeMs }
+          } catch {
+            return null
+          }
+        }),
+      ))
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      if (metas.length <= maxEntries) return
+      for (const stale of metas.slice(maxEntries)) {
+        try {
+          const meta = JSON.parse(await fsp.readFile(stale.full, 'utf8'))
+          if (meta?.id && meta?.format) {
+            await fsp.rm(path.join(dir, `${meta.id}.${meta.format}`), { force: true })
+          }
+        } catch {}
+        await fsp.rm(stale.full, { force: true }).catch(() => {})
+      }
+    } catch {
+      // Background pruning is best-effort.
+    } finally {
+      pruneRunning = false
+    }
+  }
+
+  async function saveExport({ body, type, extension, filename, count = null, kind = 'export', title = '' }) {
     const id = randomUUID()
-    const cleanName = String(filename || `北极星导出.${extension}`).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    const cleanName = sanitizeFilename(filename || `北极星导出.${extension}`, `北极星导出.${extension}`)
     const finalName = cleanName.toLowerCase().endsWith(`.${extension}`) ? cleanName : `${cleanName}.${extension}`
     const dataFile = path.join(exportsDir(), `${id}.${extension}`)
     const metaFile = path.join(exportsDir(), `${id}.meta.json`)
@@ -267,31 +258,66 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       url: `/api/exports/${id}`,
       createdAt: new Date().toISOString(),
     }
-    writeBinaryAtomic(dataFile, body)
-    writeJsonAtomic(metaFile, meta)
+    await writeFileAtomicAsync(dataFile, body)
+    await writeFileAtomicAsync(metaFile, JSON.stringify(meta, null, 2))
+    void pruneOldExports()
     return meta
   }
 
-  function getExport(id) {
+  async function getExport(id) {
     if (!/^[\w-]+$/.test(String(id || ''))) {
       throw new Error('导出文件不存在')
     }
     const metaFile = path.join(exportsDir(), `${id}.meta.json`)
-    if (!fs.existsSync(metaFile)) {
+    let metaRaw
+    try {
+      metaRaw = await fsp.readFile(metaFile, 'utf8')
+    } catch {
       throw new Error('导出文件不存在')
     }
-    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'))
+    const meta = JSON.parse(metaRaw)
     const dataFile = path.join(exportsDir(), `${id}.${meta.format}`)
-    if (!fs.existsSync(dataFile)) {
+    let body
+    try {
+      body = ['xlsx', 'pdf', 'docx'].includes(meta.format)
+        ? await fsp.readFile(dataFile)
+        : await fsp.readFile(dataFile, 'utf8')
+    } catch {
       throw new Error('导出文件已失效或被清理')
     }
-    const body = ['xlsx', 'pdf', 'docx'].includes(meta.format)
-      ? fs.readFileSync(dataFile)
-      : fs.readFileSync(dataFile, 'utf8')
     return { ...meta, body }
   }
 
-  async function resolveExport(rawInput = {}, runtime = null) {
+  function resolveRefTable(refId, runtime) {
+    const table = runtime?.tables?.[refId]
+    if (!table) {
+      throw new Error(`找不到查询结果引用 ${refId}，请先重新查询后再导出`)
+    }
+    return table
+  }
+
+  function resolveStoredArtifacts(input) {
+    if (input.chatId && store) {
+      const chat = store.get(input.chatId)
+      if (!chat) throw new Error('对话不存在或已移入回收站')
+      const safeMsgs = publicMessages(chat.messages || [])
+      const targetMsg = input.messageId
+        ? safeMsgs.find(m => m.id === input.messageId)
+        : safeMsgs.findLast(m => m.artifacts?.length)
+      if (!targetMsg) throw new Error('未找到对应的回答记录')
+      const msgArtifacts = targetMsg.artifacts || []
+      if (input.artifactId) {
+        const hit = msgArtifacts.find(a => a.id === input.artifactId)
+        if (!hit) throw new Error('未找到指定的图表或结果表')
+        return [hit]
+      }
+      if (msgArtifacts.length) return msgArtifacts
+    }
+    return input.artifacts || (input.artifact ? [input.artifact] : [])
+  }
+
+  async function resolveExport(rawInput = {}, runtime = null, { signal, chat: contextChat = null } = {}) {
+    signal?.throwIfAborted()
     const input = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {}
     const format = String(input.format || 'xlsx').toLowerCase().trim()
     validateExportAction({ ...input, format })
@@ -308,7 +334,16 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
     const kind = inferKind(input, runtime)
     const customTitle = normalizeText(input.title || input.name)
 
-    let doc
+    if (input.from && !['artifact', 'mentors', 'comparison', 'from_ref'].includes(kind)) {
+      resolveRefTable(input.from, runtime)
+    }
+    if (kind === 'from_ref') {
+      resolveRefTable(input.from, runtime)
+    }
+
+    let doc = null
+    let mentorsJob = null
+    let chatJob = null
     let count = null
 
     if (kind === 'preset') {
@@ -323,28 +358,31 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
           fields: input.fields || wsSnapshot?.fields || mentorComparisonFields.map(f => f.key),
           goal: wsSnapshot?.goal || '',
           snapshots: wsSnapshot?.snapshots || [],
+          includeNotes,
+          sources: collectSourcesForRows(rows, data),
           title: customTitle || PRESET_META.comparison.title,
         })
       } else if (preset === 'library') {
         if (!workspaceItems.length) throw new Error('当前候选库为空，请先收藏导师后再导出')
         const rows = workspaceItems.map(item => {
+          const insight = insightState.byKey.get(item.key) || null
           try {
-            return { ...item, ...workbench.detail(item.key) }
+            return { ...(insight || {}), ...item, ...workbench.detail(item.key) }
           } catch {
-            return item
+            return { ...(insight || {}), ...item }
           }
         })
         count = rows.length
-        doc = buildFromMentors({
+        mentorsJob = {
           rows,
           insights: insightState,
           title: customTitle || PRESET_META.library.title,
+          fields: input.fields,
           includeNotes,
           workspaceItems,
           profile,
-          matchFn: matchScore,
           sources: collectSourcesForRows(rows, data),
-        })
+        }
       } else {
         const filters = Array.isArray(input.filters) ? input.filters : []
         const colleges = Array.isArray(input.colleges) ? input.colleges : []
@@ -359,18 +397,18 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         })
         if (!resolved.mentors.length) throw new Error(`「${resolved.title}」当前匹配 0 位导师`)
         count = resolved.mentors.length
-        doc = buildFromMentors({
+        mentorsJob = {
           rows: resolved.mentors,
           insights: insightState,
           title: customTitle || resolved.title,
           subtitle: resolved.description,
           filtersApplied: filterLabelList({ filters: resolved.filters, colleges, query }),
+          fields: input.fields,
           includeNotes,
           workspaceItems,
           profile,
-          matchFn: matchScore,
           sources: collectSourcesForRows(resolved.mentors, data),
-        })
+        }
       }
     } else if (kind === 'mentors') {
       let rows = []
@@ -380,16 +418,35 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       const directionMode = input.directionMode || input.direction_mode || 'and'
       let filtersApplied = Array.isArray(input.filtersApplied) ? input.filtersApplied : filterLabelList({ filters, colleges, query })
 
-      if (input.from && runtime?.tables?.[input.from]) {
-        const table = runtime.tables[input.from]
-        rows = (table.rows || []).map(row => {
-          const hit = resolveMentorEntry({ key: row.mentor_id, name: row.name || row.mentor_name, college: row.college }, insightState, workbench, data)
-          return hit ? { ...hit, ...row } : row
-        })
-      } else if (Array.isArray(input.keys) && input.keys.length) {
-        rows = input.keys.map(k => resolveMentorEntry(k, insightState, workbench, data)).filter(Boolean)
-      } else if (Array.isArray(input.mentors) && input.mentors.length) {
-        rows = input.mentors.map(m => resolveMentorEntry(m, insightState, workbench, data)).filter(Boolean)
+      if (input.from) {
+        const table = resolveRefTable(input.from, runtime)
+        const refRows = table.rows || []
+        const preserveQueryColumns = !isMentorSchemaTable(table) || (input.kind !== 'mentors' && !input.fields && Array.isArray(table.columns) && table.columns.length > 0)
+        if (preserveQueryColumns) {
+          if (!refRows.length) throw new Error('查询结果为空，无法导出')
+          count = refRows.length
+          const refArtifact = stripPrivateNoteColumnsFromArtifact({
+            id: input.from,
+            type: 'table',
+            title: customTitle || '查询结果导出',
+            columns: table.columns || Object.keys(refRows[0] || {}).map(k => ({ key: k, label: k, type: typeof refRows[0]?.[k] })),
+            rows: refRows,
+            sources: collectSourcesForRows(refRows, data),
+          }, includeNotes)
+          doc = buildArtifactDocument({
+            artifacts: [refArtifact],
+            title: customTitle || '查询结果导出',
+          })
+        } else {
+          rows = refRows.map(row => {
+            const hit = resolveMentorEntry({ key: row.key || row.mentor_id, name: row.name || row.mentor_name, college: row.college }, insightState, workbench, data)
+            return hit ? { ...hit, ...row } : row
+          })
+        }
+      } else if (Array.isArray(input.keys)) {
+        rows = resolveExplicitSelectors(input.keys, insightState, workbench, data)
+      } else if (Array.isArray(input.mentors)) {
+        rows = resolveExplicitSelectors(input.mentors, insightState, workbench, data)
       } else {
         const resolved = resolvePresetFilter('all', {
           allMentors: insightState.list,
@@ -404,43 +461,43 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         }
       }
 
-      if (!rows.length) throw new Error('没有符合条件的导师可导出')
-      count = rows.length
-      doc = buildFromMentors({
-        rows,
-        insights: insightState,
-        title: customTitle || '符合条件的导师名单',
-        filtersApplied,
-        fields: input.fields,
-        includeNotes,
-        workspaceItems,
-        profile,
-        matchFn: matchScore,
-        sources: collectSourcesForRows(rows, data),
-      })
+      if (!doc) {
+        if (!rows.length) throw new Error('没有符合条件的导师可导出')
+        validateRequestedMentorFields(input.fields, rows)
+        count = rows.length
+        mentorsJob = {
+          rows,
+          insights: insightState,
+          title: customTitle || '符合条件的导师名单',
+          filtersApplied,
+          fields: input.fields,
+          includeNotes,
+          workspaceItems,
+          profile,
+          sources: collectSourcesForRows(rows, data),
+        }
+      }
     } else if (kind === 'comparison') {
       let rows = []
       let snapshotItem = null
       if (input.snapshot && workbench) {
         snapshotItem = workbench.getSnapshot(input.snapshot)
         rows = snapshotItem.rows || []
-      } else if (input.from && runtime?.tables?.[input.from]) {
-        rows = (runtime.tables[input.from].rows || []).map(row => {
-          const hit = resolveMentorEntry({ key: row.mentor_id, name: row.name || row.mentor_name, college: row.college }, insightState, workbench, data)
-          return hit ? { ...hit, ...row } : row
+      } else if (input.from) {
+        const table = resolveRefTable(input.from, runtime)
+        rows = (table.rows || []).map(row => {
+          const hit = resolveMentorEntry({ key: row.key || row.mentor_id, name: row.name || row.mentor_name, college: row.college }, insightState, workbench, data)
+          if (!hit) return row
+          let detailed = hit
+          if (workbench && hit.key) {
+            try { detailed = { ...hit, ...workbench.detail(hit.key) } } catch {}
+          }
+          return { ...detailed, ...row }
         })
-      } else if (Array.isArray(input.keys) && input.keys.length) {
-        rows = input.keys.map(k => {
-          const hit = resolveMentorEntry(k, insightState, workbench, data)
-          if (!hit) return null
-          try { return { ...hit, ...workbench.detail(hit.key) } } catch { return hit }
-        }).filter(Boolean)
-      } else if (Array.isArray(input.mentors) && input.mentors.length) {
-        rows = input.mentors.map(m => {
-          const hit = resolveMentorEntry(m, insightState, workbench, data)
-          if (!hit) return null
-          try { return { ...hit, ...workbench.detail(hit.key) } } catch { return hit }
-        }).filter(Boolean)
+      } else if (Array.isArray(input.keys)) {
+        rows = resolveExplicitSelectors(input.keys, insightState, workbench, data, { hydrateDetail: true })
+      } else if (Array.isArray(input.mentors)) {
+        rows = resolveExplicitSelectors(input.mentors, insightState, workbench, data, { hydrateDetail: true })
       } else {
         rows = wsSnapshot?.comparison || []
       }
@@ -449,21 +506,24 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       doc = buildComparisonDocument({
         rows,
         insights: insightState,
-        fields: input.fields || snapshotItem?.fields || wsSnapshot?.fields || defaultExportComparisonFields(),
+        fields: input.fields || snapshotItem?.fields || wsSnapshot?.fields || mentorComparisonFields.map(f => f.key),
         goal: snapshotItem?.goal || wsSnapshot?.goal || '',
         snapshots: wsSnapshot?.snapshots || [],
         conclusion: snapshotItem?.conclusion || '',
+        includeNotes,
+        sources: collectSourcesForRows(rows, data),
         title: customTitle || snapshotItem?.name || '导师对比分析报告',
       })
     } else if (kind === 'dossier') {
-      const target = input.key || { key: input.key, name: input.name, college: input.college }
+      const firstMentor = Array.isArray(input.mentors) && input.mentors.length ? input.mentors[0] : null
+      const target = input.key || input.mentor || firstMentor || { key: input.key, name: input.name, college: input.college }
       const insight = resolveMentorEntry(target, insightState, workbench, data)
       if (!insight) throw new Error('未找到指定导师的档案资料')
       let detail = null
       if (workbench && insight.key) {
         try { detail = workbench.detail(insight.key) } catch {}
       }
-      const savedItem = workspaceItems.find(item => item.key === insight.key) || null
+      const savedItem = includeNotes ? (workspaceItems.find(item => item.key === insight.key) || null) : null
       const match = profile ? matchScore(insight, profile) : null
       count = 1
       doc = buildDossierDocument({
@@ -472,29 +532,47 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         match,
         fieldOptions: wsSnapshot?.fieldOptions || mentorComparisonFields,
         savedItem,
+        includeNotes,
       })
     } else if (kind === 'artifact') {
-      const artifacts = input.artifacts || (input.artifact ? [input.artifact] : [])
+      let artifacts = []
+      if (input.from) {
+        const table = resolveRefTable(input.from, runtime)
+        const refRows = table.rows || []
+        if (!refRows.length) throw new Error('查询结果为空，无法导出')
+        artifacts = [{
+          id: input.from,
+          type: 'table',
+          title: customTitle || '查询结果导出',
+          columns: table.columns || Object.keys(refRows[0] || {}).map(k => ({ key: k, label: k, type: typeof refRows[0]?.[k] })),
+          rows: refRows,
+          sources: collectSourcesForRows(refRows, data),
+        }]
+      } else {
+        artifacts = resolveStoredArtifacts(input)
+      }
       if (!artifacts.length) throw new Error('没有可导出的推荐或分析结果')
-      count = artifacts.reduce((sum, item) => sum + (item?.rows?.length || 0), 0)
+      const finalArtifacts = artifacts.map(item => stripPrivateNoteColumnsFromArtifact(item, includeNotes))
+      count = finalArtifacts.reduce((sum, item) => sum + (item?.rows?.length || 0), 0)
       doc = buildArtifactDocument({
-        artifacts,
+        artifacts: finalArtifacts,
         title: customTitle || undefined,
         subtitle: normalizeText(input.subtitle) || undefined,
       })
     } else if (kind === 'chat') {
-      let chat = input.chat
+      let chat = input.chat || (!input.chatId ? contextChat : null)
       if (!chat && input.chatId) {
         chat = store.get(input.chatId)
         if (!chat) throw new Error('对话不存在或已移入回收站')
       }
       if (!chat || !Array.isArray(chat.messages)) throw new Error('缺少可导出的对话内容')
       count = chat.messages.length
-      doc = buildChatDocument({
-        chat,
+      chatJob = {
+        chat: { title: chat.title, messages: chat.messages },
         messageId: input.messageId || null,
         title: customTitle || chat.title || undefined,
-      })
+        includeNotes,
+      }
     } else if (kind === 'custom') {
       doc = buildCustomDocument({
         title: customTitle || '北极星 Polaris 专题报告',
@@ -509,31 +587,46 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       throw new Error(`不支持的导出类型：${kind}`)
     }
 
-    const exported = await exportDocument(doc, format, {
+    signal?.throwIfAborted()
+    const exportOpts = {
       filename: input.filename || customTitle || undefined,
-    })
+      offload: true,
+      signal,
+    }
+    if (mentorsJob) {
+      validateRequestedMentorFields(mentorsJob.fields, mentorsJob.rows)
+    }
+    const canStripInsights = mentorsJob && mentorsJob.rows.length >= 50 && mentorsJob.rows.every(r => Boolean(r && r.fingerprint && r.flags))
+    const exported = mentorsJob
+      ? await exportMentorsPayload(
+          { ...mentorsJob, insights: canStripInsights ? undefined : mentorsJob.insights, matchFn: matchScore },
+          format,
+          exportOpts,
+        )
+      : chatJob
+        ? await exportChatPayload(chatJob, format, exportOpts)
+        : await exportDocument(doc, format, { ...exportOpts, _alreadyNormalized: true })
+    signal?.throwIfAborted()
     return {
       ...exported,
       count,
       kind,
-      title: doc.title,
+      title: mentorsJob ? mentorsJob.title : chatJob ? (chatJob.title || '北极星对话记录') : doc.title,
     }
   }
 
-  function defaultExportComparisonFields() {
-    return mentorComparisonFields.map(f => f.key)
-  }
-
-  async function executeTool(rawArgs = {}, runtime = null) {
+  async function executeTool(rawArgs = {}, runtime = null, { signal, chat = null } = {}) {
+    signal?.throwIfAborted()
     if (!validateExportArgs(rawArgs)) {
       const rawFmt = String(rawArgs?.format || '').toLowerCase().trim()
       if (rawFmt === 'ppt' || rawFmt === 'pptx') {
-        throw new Error('暂不支持导出 PPT/PPTX 格式，请选择 Excel (.xlsx)、PDF (.pdf)、Word (.docx) 或 Markdown (.md)')
+        throw new Error('暂不支持导出 PPT/PPTX 格式，请选择 Excel (.xlsx)、PDF (.pdf)、Word (.docx)、Markdown (.md) 或纯文本 (.txt)')
       }
       throw new Error('导出参数无效：' + validateExportArgs.errors.map(err => `${err.instancePath} ${err.message}`).join('；'))
     }
-    const resolved = await resolveExport(rawArgs, runtime)
-    const saved = saveExport(resolved)
+    const resolved = await resolveExport(rawArgs, runtime, { signal, chat })
+    signal?.throwIfAborted()
+    const saved = await saveExport(resolved)
     return {
       message: `已生成「${saved.name}」可供下载。`,
       file: saved,

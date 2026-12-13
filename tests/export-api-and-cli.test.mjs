@@ -104,6 +104,45 @@ test('POST /api/export 与 /api/exports/:id 支持全部预设与场景导出（
     assert.match(mdText, /套磁建议清单/)
     assert.match(mdText, /附成绩单与项目简介/)
 
+    // 4b. Custom TXT export: preserve interleaved paragraphs + bullets reading order, use CRLF endings
+    const customTxtRes = await fetch(`${base}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'custom',
+        format: 'txt',
+        title: '套磁执行清单',
+        content: '## 套磁安排\n\n步骤甲准备材料。\n\n- 要点甲一：附成绩单\n- 要点甲二：附项目简介\n\n步骤乙联系导师。\n\n- 要点乙一：先发邮件\n- 要点乙二：再约面谈',
+      }),
+    })
+    assert.equal(customTxtRes.status, 200)
+    assert.match(customTxtRes.headers.get('content-type') || '', /text\/plain/i)
+    assert.match(decodeURIComponent(customTxtRes.headers.get('x-export-filename') || ''), /\.txt$/)
+    const customTxt = await customTxtRes.text()
+    assert.match(customTxt, /套磁执行清单/)
+    assert.ok(customTxt.includes('\r\n'), 'TXT 导出应使用 CRLF 换行')
+    assert.equal(customTxt.replace(/\r\n/g, '').includes('\n'), false, 'TXT 导出不应混入裸 LF 换行')
+    assert.ok(customTxt.endsWith('\r\n'), 'TXT 导出应以 CRLF 收尾')
+    const orderedMarkers = ['步骤甲准备材料', '要点甲一', '要点甲二', '步骤乙联系导师', '要点乙一', '要点乙二']
+    const markerIndexes = orderedMarkers.map(marker => customTxt.indexOf(marker))
+    assert.ok(markerIndexes.every(index => index >= 0), '每个段落与要点都应出现在 TXT 中')
+    assert.deepEqual([...markerIndexes].sort((a, b) => a - b), markerIndexes, '段落与要点必须保持原始阅读顺序')
+    assert.ok(customTxt.indexOf('步骤乙联系导师') > customTxt.indexOf('要点甲二'), '第二段应排在第一组要点之后')
+
+    // 4c. Workbench TXT export for the saved library
+    const wbTxtRes = await fetch(`${base}/api/workbench/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'txt', scope: 'library' }),
+    })
+    assert.equal(wbTxtRes.status, 200)
+    assert.match(wbTxtRes.headers.get('content-type') || '', /text\/plain/i)
+    assert.match(decodeURIComponent(wbTxtRes.headers.get('x-export-filename') || ''), /\.txt$/)
+    const wbTxt = await wbTxtRes.text()
+    assert.ok(wbTxt.includes('\r\n'), '候选库 TXT 导出应使用 CRLF 换行')
+    assert.match(wbTxt, /付俊松/)
+    assert.match(wbTxt, /杨文川/)
+
     const wbXlsxRes = await fetch(`${base}/api/workbench/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -125,6 +164,25 @@ test('POST /api/export 与 /api/exports/:id 支持全部预设与场景导出（
     const dlRes = await fetch(`${base}${toolBody.file.url}`)
     assert.equal(dlRes.status, 200)
     assert.equal(Buffer.from(await dlRes.arrayBuffer()).subarray(0, 4).toString('hex'), '504b0304')
+
+    // 5b. Persistent tool export as TXT + download preserves CRLF plain text
+    const toolTxtRes = await fetch(`${base}/api/tools/export_file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'txt', preset: 'zero_risk' }),
+    })
+    assert.equal(toolTxtRes.status, 200)
+    const toolTxtBody = await toolTxtRes.json()
+    assert.equal(toolTxtBody.file?.format, 'txt')
+    assert.match(toolTxtBody.file?.name || '', /\.txt$/)
+    assert.ok(toolTxtBody.file?.url?.startsWith('/api/exports/'))
+    const toolTxtDl = await fetch(`${base}${toolTxtBody.file.url}`)
+    assert.equal(toolTxtDl.status, 200)
+    assert.match(toolTxtDl.headers.get('content-type') || '', /text\/plain/i)
+    const toolTxt = await toolTxtDl.text()
+    assert.ok(toolTxt.includes('\r\n'), '下载的 TXT 文件应使用 CRLF 换行')
+    assert.equal(toolTxt.replace(/\r\n/g, '').includes('\n'), false, '下载的 TXT 文件不应混入裸 LF 换行')
+    assert.match(toolTxt, /零负面评价导师名单/)
 
     // 6. PPT explicitly rejected cleanly
     const pptRes = await fetch(`${base}/api/export`, {
@@ -169,6 +227,19 @@ test('CLI export 支持预设与管道输入输出真实 Excel/Word/Markdown 文
     assert.equal(pipeRes.ok, true)
     assert.equal(pipeRes.count, 2)
     assert.equal(fsSync.readFileSync(outDocx).subarray(0, 4).toString('hex'), '504b0304')
+
+    // TXT export writes plain text with CRLF endings and the preset title
+    const outTxt = path.join(tmpDir, 'five-star.txt')
+    const txtRes = JSON.parse(execFileSync(process.execPath, [
+      cliPath, 'export', '--preset', 'five_star', '--format', 'txt', '--out', outTxt,
+    ], { cwd: root, encoding: 'utf8' }))
+    assert.equal(txtRes.ok, true)
+    assert.equal(txtRes.format, 'txt')
+    assert.ok(txtRes.count > 0)
+    const txtBody = fsSync.readFileSync(outTxt, 'utf8')
+    assert.ok(txtBody.includes('\r\n'), 'CLI TXT 导出应使用 CRLF 换行')
+    assert.equal(txtBody.replace(/\r\n/g, '').includes('\n'), false, 'CLI TXT 导出不应混入裸 LF 换行')
+    assert.match(txtBody, /5星高口碑导师名单/)
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true })
   }

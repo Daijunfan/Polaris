@@ -1,12 +1,14 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Bookmark, Check, ChevronDown, Download, FileCode2, FileSpreadsheet, FileText, LoaderCircle, Sparkles } from 'lucide-react'
+import { AlignLeft, Check, ChevronDown, Download, FileCode2, FileSpreadsheet, FileText, LoaderCircle, Sparkles } from 'lucide-react'
 import { exportFile } from '../api.js'
+import { isElectronDesktop, isImeComposing } from '../utils/keyboard.js'
 
 const FORMAT_OPTIONS = [
   { id: 'xlsx', label: 'Excel 表格', ext: '.xlsx', desc: '多工作表、冻结表头，可直接筛选', Icon: FileSpreadsheet },
   { id: 'pdf', label: 'PDF 报告', ext: '.pdf', desc: '排版精美，适合打印与分享阅读', Icon: FileText },
   { id: 'docx', label: 'Word 文档', ext: '.docx', desc: '结构化报告，方便二次编辑批注', Icon: FileText },
-  { id: 'md', label: 'Markdown 文档', ext: '.md', desc: '轻量纯文本笔记，适合长期归档', Icon: FileCode2 },
+  { id: 'md', label: 'Markdown 文档', ext: '.md', desc: '轻量结构化笔记，适合长期归档', Icon: FileCode2 },
+  { id: 'txt', label: 'TXT 纯文本', ext: '.txt', desc: '通用纯文本，记事本与手机即开可读', Icon: AlignLeft },
 ]
 
 const PRESET_OPTIONS = [
@@ -14,7 +16,7 @@ const PRESET_OPTIONS = [
   { id: 'zero_risk', label: '零负面评价导师', tag: '无风险标签' },
   { id: 'internship_no_clock', label: '可实习不打卡导师', tag: '就业友好' },
   { id: 'doctoral', label: '可指导博士导师', tag: '读博/直博' },
-  { id: 'library', label: '我的候选库', tag: '含备注进度', icon: Bookmark },
+  { id: 'library', label: '我的候选库', tag: '含备注进度' },
   { id: 'all', label: '全部收录导师汇总', tag: '全量档案' },
 ]
 
@@ -26,7 +28,7 @@ export default function ExportMenu({
   align = 'right',
   disabled = false,
   getPayload,
-  formats = ['xlsx', 'pdf', 'docx', 'md'],
+  formats = ['xlsx', 'pdf', 'docx', 'md', 'txt'],
   showPresets = false,
   presetsOnly = false,
   className = '',
@@ -37,7 +39,7 @@ export default function ExportMenu({
   const [busyKey, setBusyKey] = useState('')
   const [doneKey, setDoneKey] = useState('')
   const [localError, setLocalError] = useState('')
-  const [coords, setCoords] = useState({ alignRight: align === 'right' })
+  const [coords, setCoords] = useState({ alignRight: align === 'right', openUp: false, style: null })
   const wrapRef = useRef(null)
   const triggerRef = useRef(null)
   const menuRef = useRef(null)
@@ -54,6 +56,7 @@ export default function ExportMenu({
       }
     }
     function handleKey(event) {
+      if (isImeComposing(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         setOpen(false)
@@ -70,16 +73,70 @@ export default function ExportMenu({
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return
-    const rect = triggerRef.current.getBoundingClientRect()
-    const menuWidth = menuRef.current.offsetWidth || 280
-    const canAlignRight = rect.right >= menuWidth + 12
-    const canAlignLeft = window.innerWidth - rect.left >= menuWidth + 12
-    let alignRight = align === 'right'
-    if (alignRight && !canAlignRight && canAlignLeft) alignRight = false
-    else if (!alignRight && !canAlignLeft && canAlignRight) alignRight = true
-    const spaceBelow = window.innerHeight - rect.bottom
-    const openUp = spaceBelow < 260 && rect.top > spaceBelow
-    setCoords({ alignRight, openUp })
+    const findFixedContainingBlock = node => {
+      let cur = node?.parentElement
+      while (cur && cur !== document.documentElement) {
+        const cs = getComputedStyle(cur)
+        if (
+          (cs.transform && cs.transform !== 'none') ||
+          (cs.backdropFilter && cs.backdropFilter !== 'none') ||
+          (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== 'none') ||
+          (cs.filter && cs.filter !== 'none') ||
+          (cs.perspective && cs.perspective !== 'none') ||
+          /paint|layout|strict|content/.test(cs.contain || '')
+        ) {
+          return cur
+        }
+        cur = cur.parentElement
+      }
+      return null
+    }
+    const reposition = () => {
+      if (!triggerRef.current || !menuRef.current) return
+      const rect = triggerRef.current.getBoundingClientRect()
+      const cb = findFixedContainingBlock(menuRef.current)
+      const cbRect = cb ? cb.getBoundingClientRect() : null
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const pad = 12
+      const menuWidth = Math.min(menuRef.current.offsetWidth || 308, vw - pad * 2)
+      const naturalHeight = Math.min(menuRef.current.scrollHeight || 360, 480)
+      const desiredLeft = align === 'right' ? rect.right - menuWidth : rect.left
+      const minLeft = cbRect ? Math.max(pad, cbRect.left + 6) : pad
+      const vpLeft = Math.max(minLeft, Math.min(desiredLeft, vw - menuWidth - pad))
+      const spaceBelow = Math.max(0, vh - rect.bottom - pad)
+      const spaceAbove = Math.max(0, rect.top - pad)
+      const openUp = spaceBelow < Math.min(naturalHeight + 8, 360) && spaceAbove > spaceBelow
+      const available = openUp ? spaceAbove : spaceBelow
+      const maxHeight = Math.min(480, Math.max(120, Math.floor(available - 8)), Math.max(120, vh - pad * 2))
+      const effectiveH = Math.min(naturalHeight, maxHeight)
+      const desiredTop = openUp ? rect.top - 6 - effectiveH : rect.bottom + 6
+      const vpTop = Math.max(pad, Math.min(desiredTop, vh - effectiveH - pad))
+      const leftPx = Math.round(vpLeft - (cbRect ? cbRect.left : 0))
+      const topPx = Math.round(vpTop - (cbRect ? cbRect.top : 0))
+      const style = {
+        position: 'fixed',
+        left: `${leftPx}px`,
+        right: 'auto',
+        top: `${topPx}px`,
+        bottom: 'auto',
+        maxHeight: `${maxHeight}px`,
+        width: `${Math.round(menuWidth)}px`,
+      }
+      setCoords(prev => {
+        if (prev.openUp === openUp && prev.style?.left === style.left && prev.style?.top === style.top && prev.style?.maxHeight === style.maxHeight && prev.style?.width === style.width) {
+          return prev
+        }
+        return { alignRight: align === 'right', openUp, style }
+      })
+    }
+    reposition()
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
+    return () => {
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
+    }
   }, [open, align])
 
   async function runExport(key, payload) {
@@ -88,11 +145,13 @@ export default function ExportMenu({
     setLocalError('')
     try {
       const result = await exportFile(payload)
-      setDoneKey(key)
-      clearTimeout(timerRef.current)
-      timerRef.current = setTimeout(() => setDoneKey(''), 1800)
       setOpen(false)
-      onSuccess?.(result)
+      if (!isElectronDesktop()) {
+        setDoneKey(key)
+        clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => setDoneKey(''), 1800)
+        onSuccess?.(result)
+      }
     } catch (err) {
       const msg = err?.message || '导出失败，请重试'
       setLocalError(msg)
@@ -137,6 +196,7 @@ export default function ExportMenu({
           role="region"
           aria-label={ariaLabel || '选择导出格式'}
           className={`export-menu-popover${coords.alignRight ? ' align-right' : ' align-left'}${coords.openUp ? ' open-up' : ''}`}
+          style={coords.style || undefined}
         >
           {!presetsOnly && getPayload && (
             <div className="export-menu-group">
@@ -175,9 +235,10 @@ export default function ExportMenu({
                       <small>{preset.tag}</small>
                     </div>
                     <div className="export-preset-pills">
-                      {['xlsx', 'pdf', 'docx'].map(fmt => {
+                      {['xlsx', 'pdf', 'docx', 'md', 'txt'].map(fmt => {
                         const key = `preset:${preset.id}:${fmt}`
                         const itemBusy = busyKey === key
+                        const shortLabel = { xlsx: 'Excel', pdf: 'PDF', docx: 'Word', md: 'MD', txt: 'TXT' }[fmt]
                         return (
                           <button
                             key={fmt}
@@ -187,7 +248,7 @@ export default function ExportMenu({
                             disabled={isBusy}
                             onClick={() => runExport(key, { kind: 'preset', preset: preset.id, format: fmt })}
                           >
-                            {itemBusy ? '…' : fmt === 'xlsx' ? 'Excel' : fmt === 'pdf' ? 'PDF' : 'Word'}
+                            {itemBusy ? '…' : shortLabel}
                           </button>
                         )
                       })}

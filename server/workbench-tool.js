@@ -3,7 +3,7 @@ import {mentorComparisonFields} from '../lib/fields.js'
 import {filtersSchema} from '../lib/tools.js'
 import {profileOptions} from '../lib/profile.js'
 
-export const workbenchToolDefinition={type:'function',function:{name:'workspace',description:'读写用户的导师工作台。用户明确要求收藏、建清单、备注、比较、保存方案或导出报告时调用，操作成功才可说已保存。from可直接消费本轮query/search结果ref，或用mentors传真实姓名与学院。read默认读取收藏库，scope:comparison才读取当前对比；返回的comparison元数据始终给出当前名单、目标与维度。read默认不读取个人备注；需要用户备注时include_notes:true。read返回已存方案与模板元数据，restore使用对应saved_type和saved_id载入，保留最新私人备注。restore已经设置当前对比，随后直接report即可导出这份名单，无须再用compare重建。report默认导出当前对比，也可显式scope:library导出收藏库，生成持久文件下载卡片。所有操作执行真实会员限制，不修改模型、评分或账号等级。',parameters:{type:'object',additionalProperties:false,properties:{
+export const workbenchToolDefinition={type:'function',function:{name:'workspace',description:'读写用户的导师工作台。用户明确要求收藏、建清单、备注、比较、保存方案或导出报告时调用，操作成功才可说已保存。from可直接消费本轮query/search结果ref，或用mentors传真实姓名与学院。read默认读取收藏库，scope:comparison才读取当前对比；返回的comparison元数据始终给出当前名单、目标与维度。read默认不读取个人备注；需要用户备注时include_notes:true。read返回已存方案与模板元数据，restore使用对应saved_type和saved_id载入，保留最新私人备注。restore已经设置当前对比，随后直接report即可导出这份名单，无须再用compare重建。report默认导出当前对比，也可显式scope:library导出收藏库，生成持久文件下载卡片。',parameters:{type:'object',additionalProperties:false,properties:{
   action:{type:'string',enum:['read','save','remove','compare','list','note','snapshot','template','restore','report','undo','analyze','view','scenario']},
   from:{type:'string',description:'已有导师查询ref；只消费该ref实际行。'},
   mentors:{type:'array',minItems:1,maxItems:1000,items:{type:'object',additionalProperties:false,properties:{name:{type:'string'},college:{type:'string'}},required:['name']}},
@@ -12,7 +12,7 @@ export const workbenchToolDefinition={type:'function',function:{name:'workspace'
   note:{type:'string',maxLength:2000,description:'用户自己的备注，不是导师评价。'},
   status:{type:'string',enum:['considering','priority','contacted'],description:'用户联系进度：待比较、重点联系、已联系。'},
   fields:{type:'array',minItems:1,items:{type:'string',enum:mentorComparisonFields.map(field=>field.key)}},
-  format:{type:'string',enum:['html','md','csv']},
+  format:{type:'string',enum:['html','md','csv','txt','xlsx','pdf','docx']},
   include_notes:{type:'boolean'},
   scope:{type:'string',enum:['library','comparison'],description:'read默认library收藏库，report默认comparison当前对比。两份名单独立，读取不会修改对比。'},
   saved_type:{type:'string',enum:['snapshot','template'],description:'restore载入已存方案或模板。'},

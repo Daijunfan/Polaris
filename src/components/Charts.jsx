@@ -3,16 +3,18 @@ import React, { memo, useId, useLayoutEffect, useMemo, useRef, useState } from '
 import { Download, Maximize2, Table2, ChartNoAxesCombined } from 'lucide-react'
 import { downloadFile } from '../api.js'
 import DataTable from './DataTable.jsx'
-import { columnLabel, display, internalColumn, resultTitle,csvText } from '../presentation.js'
+import { display, resultTitle, csvText } from '../presentation.js'
 import Dialog from './Dialog.jsx'
 import { mentorRanking, publicArtifact, sourceName } from '../../lib/presentation.js'
 import SourceLinks from './SourceLinks.jsx'
 import ExportMenu from './ExportMenu.jsx'
 import { useToast } from '../toast.jsx'
+import { isElectronDesktop } from '../utils/keyboard.js'
 export { default as DataTable } from './DataTable.jsx'
 
-const palette = ['#1d4b8f', '#0d9488', '#d97706', '#7c3aed', '#e11d48', '#0284c7', '#4f46e5', '#059669']
-const paletteLight = ['#3b76c4', '#14b8a6', '#f59e0b', '#9333ea', '#f43f5e', '#38bdf8', '#6366f1', '#10b981']
+const palette = ['var(--chart-primary, #1d4b8f)', '#0d9488', '#d97706', '#7c3aed', '#e11d48', '#0284c7', '#4f46e5', '#059669']
+const paletteLight = ['var(--chart-primary-light, #3b76c4)', '#14b8a6', '#f59e0b', '#9333ea', '#f43f5e', '#38bdf8', '#6366f1', '#10b981']
+const exportPalette = ['#1d4b8f', '#0d9488', '#d97706', '#7c3aed', '#e11d48', '#0284c7', '#4f46e5', '#059669']
 export function pointColors(artifact) {
   if (!artifact.color_by) return null
   const key = artifact.color_by, column = artifact.columns.find(c => c.key === key), colLabel = column?.label || key, values = [...new Set(artifact.rows.map(r => r[key]))]
@@ -21,7 +23,7 @@ export function pointColors(artifact) {
     const min = Math.min(...numbers), max = Math.max(...numbers)
     return { label: colLabel, numeric: true, min, max, entries: [], color: value => value == null ? '#94a3b8' : `hsl(215 72% ${78 - (value-min)/(max-min||1)*42}%)` }
   }
-  const categoryPalette = ['#1d4b8f','#0d9488','#d97706','#7c3aed','#e11d48','#0284c7','#4f46e5','#059669','#c2410c','#0891b2','#9333ea','#b45309','#2563eb','#be123c']
+  const categoryPalette = ['var(--chart-primary, #1d4b8f)','#0d9488','#d97706','#7c3aed','#e11d48','#0284c7','#4f46e5','#059669','#c2410c','#0891b2','#9333ea','#b45309','#2563eb','#be123c']
   const entries = values.map((value,i) => ({value,label:display(value,column),color:categoryPalette[i]||`hsl(${i*137.5%360} 58% 46%)`}))
   return {label:colLabel,numeric:false,entries,color:value=>entries.find(e=>e.value===value)?.color||'#94a3b8'}
 }
@@ -64,7 +66,8 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
   }
   const values = rows.flatMap(row => yKeys.map(key => row[key])).filter(v => typeof v === 'number')
   if (!values.length) return <div className="chart-empty">暂无数值</div>
-  const yAxis = axisRange(['scatter','line'].includes(artifact.type) ? Math.min(...values) : Math.min(0, ...values), Math.max(...values))
+  const isLineOrScatter = ['scatter', 'line'].includes(artifact.type)
+  const yAxis = axisRange(isLineOrScatter ? Math.min(...values) : Math.min(0, ...values), isLineOrScatter ? Math.max(...values) : Math.max(0, ...values))
   const low = yAxis.min, high = yAxis.max
   const tooltip = (row, anchor) => {
     const identity=row[studentKey]?studentKey:row.name?'name':row.mentor_name?'mentor_name':null
@@ -122,7 +125,11 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
   const px = (row, i) => !numericX && rows.length === 1 ? m.l + innerW / 2 : m.l + ((numericX ? row[artifact.x] : i) - minX) / (maxX - minX || 1) * innerW
   const py = value => m.t + innerH - (value - low) / (high - low || 1) * innerH
   const barWidth = numericBars ? slot / (maxX - minX || 1) * innerW * 0.72 / yKeys.length : 0
-  const ticks = [...new Set([0, Math.floor((rows.length - 1) / 3), Math.floor((rows.length - 1) * 2 / 3), rows.length - 1])]
+  const maxCatTicks = innerW < 340 ? 2 : innerW < 500 ? 3 : 4
+  const ticks = rows.length <= maxCatTicks
+    ? rows.map((_, i) => i)
+    : [...new Set(Array.from({ length: maxCatTicks }, (_, k) => Math.round((k * (rows.length - 1)) / (maxCatTicks - 1))))]
+  const maxTickChars = Math.max(4, Math.min(12, Math.floor(innerW / (Math.max(1, ticks.length) * 14))))
   const scatterPositions = useMemo(() => {
     if (artifact.type !== 'scatter' || yKeys.length !== 1) return null
     const yKey = yKeys[0], buckets = new Map(), coords = new Array(rows.length)
@@ -158,7 +165,7 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
       <linearGradient id={`area-${gid}-0`} x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stopColor={palette[0]} stopOpacity="0.16"/><stop offset="100%" stopColor={palette[0]} stopOpacity="0.01"/></linearGradient>
     </defs>
     {yAxis.ticks.map(n => <g key={n}><line className="chart-grid-line" x1={m.l} x2={w - m.r} y1={py(n)} y2={py(n)}/><text className="chart-axis" textAnchor="end" x={m.l - 10} y={py(n) + 4}>{display(n)}</text></g>)}
-    {xAxis ? xAxis.ticks.map(n => <text className="chart-axis" textAnchor="middle" key={n} x={m.l + (n - minX) / (maxX - minX || 1) * innerW} y={h - 31}>{display(n)}</text>) : ticks.map(i => { const tx = px(rows[i], i), anchor = rows.length > 1 && tx < m.l + 24 ? 'start' : rows.length > 1 && tx > w - m.r - 24 ? 'end' : 'middle'; return <text className="chart-axis" textAnchor={anchor} key={i} x={tx} y={h - 31}>{format(rows[i], artifact.x).slice(0, 12)}</text> })}
+    {xAxis ? xAxis.ticks.map(n => <text className="chart-axis" textAnchor="middle" key={n} x={m.l + (n - minX) / (maxX - minX || 1) * innerW} y={h - 31}>{display(n)}</text>) : ticks.map(i => { const tx = px(rows[i], i), anchor = rows.length > 1 && tx < m.l + 24 ? 'start' : rows.length > 1 && tx > w - m.r - 24 ? 'end' : 'middle', rawLabel = format(rows[i], artifact.x), shortLabel = rawLabel.length > maxTickChars ? `${rawLabel.slice(0, Math.max(1, maxTickChars - 1))}…` : rawLabel; return <text className="chart-axis" textAnchor={anchor} key={i} x={tx} y={h - 31}>{shortLabel}</text> })}
     <text className="chart-axis" textAnchor="middle" x={m.l + innerW / 2} y={h - 8}>{label(artifact.x)}</text>
     <text className="chart-axis" textAnchor="middle" transform={`translate(14 ${m.t + innerH / 2}) rotate(-90)`}>{yKeys.map(label).join(' / ')}</text>
     {activeCoord && artifact.type !== 'scatter' && <line data-hover-guide="1" x1={activeCoord[0]} x2={activeCoord[0]} y1={m.t} y2={m.t + innerH} style={{ stroke: 'var(--line-strong, #cbd5e1)' }} strokeWidth="1" strokeDasharray="3 3"/>}
@@ -186,12 +193,17 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
         })}
       </g>
     })}
-  </svg>{active != null && activeRow && tooltip(activeRow, activeCoord ? { xPct: (activeCoord[0] - m.l) / (innerW || 1), y: activeCoord[1], h } : null)}</div>
+  </svg>{active != null && activeRow && tooltip(activeRow, activeCoord ? { xPct: (activeCoord[0] - m.l) / (innerW || 1), y: activeCoord[1], h } : null)}{artifact.rows.length > rows.length && <p className="chart-truncation">前 {rows.length} 行 · 共 {artifact.rows.length} 行</p>}</div>
 }
 
-export default memo(function Artifact({ artifact: original, onSources }) {
+export default memo(function Artifact({ artifact: original, chatId, messageId, filtered = false, onSources }) {
   const toast = useToast()
-  const artifact = useMemo(() => publicArtifact(original), [original])
+  const isStreaming = Boolean(original?.streaming)
+  const expectedRows = Number.isFinite(original?.expected_rows) ? original.expected_rows : original?.rows?.length
+  const artifact = useMemo(() => {
+    const view = publicArtifact(original)
+    return view && isStreaming ? { ...view, streaming: true, expected_rows: expectedRows } : view
+  }, [original, isStreaming, expectedRows])
   const colors = useMemo(()=>artifact?pointColors(artifact):null,[artifact])
   const [dataView, setDataView] = useState(artifact?.type === 'table'), [expanded, setExpanded] = useState(null), svgRef = useRef(),expandedSvg=useRef()
   const table=useMemo(()=>artifact?publicArtifact({...artifact,type:'table'}):null,[artifact])
@@ -224,7 +236,8 @@ export default memo(function Artifact({ artifact: original, onSources }) {
     for (const line of lines(artifact.title, 14)) { text(line, 18, y, 14, '#0f172a', true); y += 21 }
     for (const line of lines(artifact.description || '', 11)) { text(line, 18, y, 11); y += 16 }
     let x = 18
-    const legends=colors?(colors.numeric?[]:colors.entries.map(e=>({label:`${colors.label}：${e.label}`,color:e.color}))):artifact.range?[{label:artifact.range.label,color:palette[0]}]:artifact.y.map((key,i)=>({label:label(key),color:palette[i % palette.length]}))
+    const resolveExportColor = color => (typeof color === 'string' && color.startsWith('var(') ? '#1d4b8f' : color)
+    const legends=colors?(colors.numeric?[]:colors.entries.map(e=>({label:`${colors.label}：${e.label}`,color:resolveExportColor(e.color)}))):artifact.range?[{label:artifact.range.label,color:exportPalette[0]}]:artifact.y.map((key,i)=>({label:label(key),color:exportPalette[i % exportPalette.length]}))
     if(colors?.numeric) {
       const name=`${colors.label} · ${display(colors.min)}`;measure.font=`11px ${svgFont}`;text(name,x,y);x+=measure.measureText(name).width+12
       const defs=document.createElementNS(ns,'defs'),gradient=document.createElementNS(ns,'linearGradient');gradient.setAttribute('id','value-scale');gradient.setAttribute('x1','0%');gradient.setAttribute('x2','100%')
@@ -240,7 +253,7 @@ export default memo(function Artifact({ artifact: original, onSources }) {
     }
     y += 16
     clone.querySelectorAll('[data-hover-guide]').forEach(node => node.remove())
-    clone.querySelectorAll('[data-hover-bg]').forEach(node => node.setAttribute('fill', 'transparent'))
+    clone.querySelectorAll('[data-hover-bg]').forEach(node => { node.style.removeProperty('fill'); node.setAttribute('fill', 'transparent') })
     clone.querySelectorAll('[opacity]').forEach(node => { const v = Number(node.getAttribute('opacity')); if (v > 0 && v < 0.5) node.setAttribute('opacity', '0.94') })
     const totalHeight = y + height + 28
     root.setAttribute('width', width); root.setAttribute('height', totalHeight)
@@ -253,23 +266,27 @@ export default memo(function Artifact({ artifact: original, onSources }) {
     const style = document.createElementNS(ns, 'style')
     style.textContent = `text{font-family:${svgFont}}.chart-axis{font-size:11px;fill:#4b5869}.chart-grid-line{stroke:#e2e8f0;stroke-dasharray:3 4}.chart-value{font-size:12px;font-weight:600;fill:#0f172a}.chart-category{font-size:13px;fill:#334155}`
     root.prepend(style)
+    clone.querySelectorAll('[stop-color^="var("]').forEach(node => { const sc = node.getAttribute('stop-color'); node.setAttribute('stop-color', sc.includes('light') ? '#3b76c4' : '#1d4b8f') })
+    clone.querySelectorAll('[stroke^="var("]').forEach(node => node.setAttribute('stroke', '#1d4b8f'))
+    clone.querySelectorAll('[fill^="var("]').forEach(node => node.setAttribute('fill', '#1d4b8f'))
     downloadFile(`${artifact.title}.svg`, root.outerHTML, 'image/svg+xml;charset=utf-8')
-    toast.success(`已导出 ${artifact.title}.svg`)
+    if (!isElectronDesktop()) toast.success(`已导出 ${artifact.title}.svg`)
   }
-  return <section className="artifact" data-testid="artifact">
-    <div className="artifact-header"><div className="artifact-title"><span className="artifact-icon">{artifact.type === 'table' ? <Table2 size={16}/> : <ChartNoAxesCombined size={16}/>}</span><h3>{mentorRanking(artifact)?resultTitle(artifact):artifact.title}{mentorRanking(artifact)&&<small className="artifact-count">{artifact.rows.length} 位</small>}</h3></div><div className="artifact-actions">
+  const canResolveArtifactById = Boolean(chatId && messageId && artifact.id && !filtered)
+  return <section className={`artifact${isStreaming ? ' is-streaming-artifact' : ''}`} data-testid="artifact">
+    <div className="artifact-header"><div className="artifact-title"><span className="artifact-icon">{artifact.type === 'table' ? <Table2 size={16}/> : <ChartNoAxesCombined size={16}/>}</span><h3>{mentorRanking(artifact)?resultTitle(artifact):artifact.title}{mentorRanking(artifact)&&<small className="artifact-count">{isStreaming && expectedRows > artifact.rows.length ? `${artifact.rows.length} / ${expectedRows} 位` : `${artifact.rows.length} 位`}</small>}</h3></div><div className="artifact-actions">
       {artifact.type !== 'table' && <div className="view-switch" role="group" aria-label="结果视图"><button className={!dataView ? 'selected' : ''} aria-pressed={!dataView} onClick={() => setDataView(false)}>{artifact.type==='metric'?'指标':'图表'}</button><button className={dataView ? 'selected' : ''} aria-pressed={dataView} onClick={() => setDataView(true)}>数据</button></div>}
-      <button className="icon-button" aria-label={`${artifact.type==='table'?'展开表格':'放大图表'} ${artifact.title}`} title={artifact.type==='table'?'展开表格':'放大图表'} onClick={() => setExpanded(dataView?'data':'chart')}><Maximize2 size={14}/></button>
-      <ExportMenu variant="icon" ariaLabel={`多格式导出 ${artifact.title}`} title="导出 Excel / PDF / Word / MD" getPayload={format => ({ kind: 'artifact', format, artifacts: [table], title: artifact.title })} onSuccess={({ filename }) => { if (!window.polarisDesktop?.isElectron) toast.success(`已导出 ${filename}`) }} onError={err => toast.error(err.message)} />
-      <button className="icon-button" aria-label={`下载 ${artifact.title} CSV`} title="下载 CSV 数据" onClick={() => { exportCSV(table); toast.success(`已导出 ${table.title}.csv`) }}><Download size={15}/></button>
+      <button className="icon-button" aria-label={`${artifact.type==='table'?'展开表格':'放大图表'} ${artifact.title}`} title={artifact.type==='table'?'展开表格':'放大图表'} disabled={isStreaming} onClick={() => setExpanded(dataView?'data':'chart')}><Maximize2 size={14}/></button>
+      <ExportMenu variant="icon" ariaLabel={`多格式导出 ${artifact.title}`} title="导出 Excel / PDF / Word / MD / TXT" disabled={isStreaming} getPayload={format => (canResolveArtifactById ? { kind: 'artifact', format, chatId, messageId, artifactId: artifact.id, title: artifact.title } : { kind: 'artifact', format, artifacts: [table], title: artifact.title })} onSuccess={({ filename }) => toast.success(`已导出 ${filename}`)} onError={err => toast.error(err.message)} />
+      <button className="icon-button" aria-label={`下载 ${artifact.title} CSV`} title="下载 CSV 数据" disabled={isStreaming} onClick={() => { exportCSV(table); if (!isElectronDesktop()) toast.success(`已导出 ${table.title}.csv`) }}><Download size={15}/></button>
     </div></div>
     {artifact.description && <p className="artifact-description">{artifact.description}</p>}
     {!dataView&&legend}
-    {dataView ? <DataTable rows={table.rows} columns={table.columns} purpose={artifact.purpose} caption={artifact.title}/> : <Chart artifact={artifact} svgRef={svgRef} colors={colors}/>}
+    {dataView ? <DataTable rows={table.rows} columns={table.columns} purpose={artifact.purpose} caption={artifact.title} streaming={isStreaming} expectedRows={expectedRows}/> : <Chart artifact={artifact} svgRef={svgRef} colors={colors}/>}
     <div className="artifact-footer">{!dataView && <span>{artifact.type==='metric'?`${artifact.rows.length*artifact.y.length} 项指标`:`${artifact.rows.length} 条数据`}</span>}<div><span>{[...new Set(artifact.sources.map(s=>s.year).filter(Boolean))].join(' / ')}</span><SourceLinks sources={artifact.sources} onSources={onSources}/>{!dataView && ['bar', 'line', 'scatter'].includes(artifact.type) && <button onClick={()=>exportSVG()}>导出 SVG</button>}</div></div>
     {expanded && <Dialog title={artifact.title} className={`expanded-table-modal${artifact.type==='table'?'':' expanded-chart-modal'}`} onClose={() => setExpanded(null)}>
       {artifact.description && <p className="modal-intro">{artifact.description}</p>}
-      {artifact.type!=='table'&&<div className="expanded-chart-toolbar"><div className="view-switch" role="group" aria-label="放大结果视图"><button className={expanded==='chart'?'selected':''} aria-pressed={expanded==='chart'} onClick={()=>setExpanded('chart')}>{artifact.type==='metric'?'指标':'图表'}</button><button className={expanded==='data'?'selected':''} aria-pressed={expanded==='data'} onClick={()=>setExpanded('data')}>数据</button></div><div className="artifact-actions"><button className="text-button" onClick={()=>exportCSV(table)}><Download size={14}/>CSV</button>{expanded==='chart'&&['bar','line','scatter'].includes(artifact.type)&&<button className="text-button" onClick={()=>exportSVG(expandedSvg.current)}><Download size={14}/>SVG</button>}</div></div>}
+      {artifact.type!=='table'&&<div className="expanded-chart-toolbar"><div className="view-switch" role="group" aria-label="放大结果视图"><button className={expanded==='chart'?'selected':''} aria-pressed={expanded==='chart'} onClick={()=>setExpanded('chart')}>{artifact.type==='metric'?'指标':'图表'}</button><button className={expanded==='data'?'selected':''} aria-pressed={expanded==='data'} onClick={()=>setExpanded('data')}>数据</button></div><div className="artifact-actions"><button className="text-button" onClick={()=>{exportCSV(table);if(!isElectronDesktop())toast.success(`已导出 ${table.title}.csv`)}}><Download size={14}/>CSV</button>{expanded==='chart'&&['bar','line','scatter'].includes(artifact.type)&&<button className="text-button" onClick={()=>exportSVG(expandedSvg.current)}><Download size={14}/>SVG</button>}</div></div>}
       <div className={artifact.type==='table'?undefined:'expanded-chart-body'}>{artifact.type==='table'||expanded==='data'?<DataTable rows={table.rows} columns={table.columns} purpose={artifact.purpose} layout="table" pageSize={25} caption={artifact.title}/>:<>{legend}<Chart artifact={artifact} svgRef={expandedSvg} colors={colors} expanded/></>}</div>
       {artifact.type!=='table'&&<div className="expanded-chart-footer"><span>{artifact.rows.length} 条数据</span><SourceLinks sources={artifact.sources} onSources={onSources}/></div>}
     </Dialog>}

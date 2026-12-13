@@ -4,6 +4,8 @@ import {APP_NAME,APP_EN,STAR_PATH} from '../../lib/brand.js'
 import {usePolaris} from '../insights.jsx'
 import {useWorkspace} from '../workspace.jsx'
 import {useToast} from '../toast.jsx'
+import {downloadFile} from '../api.js'
+import {isElectronDesktop} from '../utils/keyboard.js'
 import {profileChips} from '../../lib/profile.js'
 
 /** Brand mark: a four-point north star on a night-sky tile. */
@@ -205,9 +207,8 @@ export function ShareCardButton({artifact}){
     try{
       const blob=await renderShareCard({title:artifact.title,rows:artifact.rows,lookup,profile,match})
       const safeTitle=String(artifact.title||'导师推荐').replace(/[\\/:*?"<>|\r\n]+/g,'_').trim().slice(0,48)||'导师推荐'
-      const href=URL.createObjectURL(blob),link=document.createElement('a')
-      link.href=href;link.download=`${APP_NAME}择导卡-${safeTitle}.png`;link.click();setTimeout(()=>URL.revokeObjectURL(href),1500)
-      toast.success(`已生成 ${APP_NAME}择导卡`)
+      downloadFile(`${APP_NAME}择导卡-${safeTitle}.png`,blob,'image/png')
+      if(!isElectronDesktop())toast.success(`已生成 ${APP_NAME}择导卡`)
     }catch(error){
       const msg=error.message||'择导卡生成失败'
       toast.error(msg)
@@ -217,5 +218,4 @@ export function ShareCardButton({artifact}){
   return <button className="share-card-button" onClick={share} disabled={busy} title="生成可分享的择导卡图片"><ImageDown size={14}/>{busy?'生成中…':'择导卡'}</button>
 }
 
-export function useCollegesFromData(data){return data?.metadata?.colleges||[]}
 export {usePolaris}

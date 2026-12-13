@@ -1,10 +1,10 @@
 import {differingComparisonFields} from '../lib/fields.js'
-const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]))
+import {escapeHtml as escape} from '../lib/formatting.js'
+import {splitMentorColleges} from '../lib/mentor-filters.js'
 const text=value=>value==null?'—':typeof value==='boolean'?value?'是':'否':String(value)
 export function reportAnalysis({rows,fields,labels,level,goal,snapshots=[],conclusion=''}){
   const changed=differingComparisonFields(rows,fields)
-  const splitCol=v=>String(v).split(/[、,，]+/).map(s=>s.replace(/[（(].*$/,'').trim()).filter(Boolean)
-  const counts=key=>key==='college'?(()=>{const all=[...new Set(rows.flatMap(r=>r.college?splitCol(r.college):[]))];return all.map(label=>({label,count:rows.filter(r=>r.college&&splitCol(r.college).includes(label)).length})).sort((a,b)=>b.count-a.count)})():[...new Set(rows.map(row=>row[key]).filter(value=>value!=null&&value!==''))].map(value=>({label:text(value),count:rows.filter(row=>row[key]===value).length}))
+  const counts=key=>key==='college'?(()=>{const all=[...new Set(rows.flatMap(r=>r.college?splitMentorColleges(r.college):[]))];return all.map(label=>({label,count:rows.filter(r=>r.college&&splitMentorColleges(r.college).includes(label)).length})).sort((a,b)=>b.count-a.count)})():[...new Set(rows.map(row=>row[key]).filter(value=>value!=null&&value!==''))].map(value=>({label:text(value),count:rows.filter(row=>row[key]===value).length}))
   const graph=(title,entries)=>{
     if(!entries.length)return ''
     const max=Math.max(...entries.map(row=>row.count)),height=entries.length*36+32

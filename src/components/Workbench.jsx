@@ -1,10 +1,11 @@
-import React,{useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
-import {ArrowLeft,Bookmark,ChevronRight,Download,ExternalLink,FolderPlus,LayoutGrid,Plus,Search,Star,Table2,Trash2,X} from 'lucide-react'
+import React,{memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {ArrowLeft,Bookmark,ChevronRight,Download,ExternalLink,FolderPlus,LayoutGrid,Plus,Search,Star,Table2,X} from 'lucide-react'
 import DataTable from './DataTable.jsx'
 import {FlagChips} from './MentorInsight.jsx'
 import {usePolaris} from '../insights.jsx'
 import {AnalysisViews} from './AnalysisViews.jsx'
 import {contactStatuses} from '../../lib/fields.js'
+import {splitMentorColleges} from '../../lib/mentor-filters.js'
 import {useWorkspace} from '../workspace.jsx'
 import {api} from '../api.js'
 import {display,formatAcademicSummary,formatDirectionLine,formatDisciplineText} from '../presentation.js'
@@ -18,9 +19,8 @@ const short=value=>{const str=String(value||'').replace(/\n/g,' ').trim();return
 const same=(a,b)=>a.key===b.key
 const swallow=()=>{}
 function CollegeChart({items,onCollege,active}){
-  const splitColleges=value=>(value||'').split(/[、,，]+/).map(s=>s.replace(/[（(].*$/,'').trim()).filter(Boolean)
-  const allColleges=[...new Set(items.flatMap(item=>splitColleges(item.college)))]
-  const counts=allColleges.map(college=>({college,count:items.filter(item=>splitColleges(item.college).includes(college)).length})).sort((a,b)=>b.count-a.count)
+  const allColleges=[...new Set(items.flatMap(item=>splitMentorColleges(item.college)))]
+  const counts=allColleges.map(college=>({college,count:items.filter(item=>splitMentorColleges(item.college).includes(college)).length})).sort((a,b)=>b.count-a.count)
   const max=Math.max(1,...counts.map(row=>row.count))
   return <section className="workspace-chart"><header><h4>候选的学院分布</h4><small>{items.length}位已收藏导师</small></header>{counts.map(row=><button key={row.college} title={row.college} className={'college-bar'+(active===row.college?' selected':'')} onClick={()=>onCollege(active===row.college?'':row.college)}><span>{row.college.replace(/学院$/,'')}</span><i><b style={{width:row.count/max*100+'%'}}/></i><strong>{row.count}</strong></button>)}</section>
 }
@@ -46,28 +46,33 @@ function MentorDetail({person,onBack}){
   const draft=useRef({note:'',dirty:false}),saving=useRef(null),mounted=useRef(true),draftKey='mentor-note-draft-'+person.key
   const saved=w.state.items.find(item=>same(item,person))
   const savedKey=saved?.key
+  const savedKeyRef=useRef(savedKey)
+  savedKeyRef.current=savedKey
   const saveNote=useCallback(async()=>{
+    const key=savedKeyRef.current
     const text=draft.current.note
-    if(!savedKey||!draft.current.dirty||saving.current===text)return
+    if(!key||!draft.current.dirty||saving.current===text)return
     saving.current=text;if(mounted.current)setNoteStatus('saving')
     try{
-      await w.mutate('/workbench/items/'+savedKey,'PATCH',{note:text})
-      if(draft.current.note===text){draft.current.dirty=false;sessionStorage.removeItem('mentor-note-draft-'+savedKey);if(mounted.current)setNoteStatus('saved')}
+      await w.mutate('/workbench/items/'+key,'PATCH',{note:text})
+      if(draft.current.note===text){draft.current.dirty=false;sessionStorage.removeItem('mentor-note-draft-'+key);if(mounted.current)setNoteStatus('saved')}
     }catch{if(mounted.current)setNoteStatus('error')}
     finally{if(saving.current===text)saving.current=null}
-  },[savedKey,w.mutate])
+  },[w.mutate])
+  const saveNoteRef=useRef(saveNote)
+  saveNoteRef.current=saveNote
   useEffect(()=>{let current=true;setLoading(true);api('/workbench/mentors/'+person.key).then(row=>{if(current){
     setDetail(row);const cached=sessionStorage.getItem(draftKey),text=cached??row.note,dirty=cached!==null&&cached!==row.note
     draft.current={note:text,dirty};setNote(text);setNoteStatus(dirty?'editing':'saved')
     if(cached!==null&&!dirty)sessionStorage.removeItem(draftKey)
   }}).catch(w.fail).finally(()=>{if(current)setLoading(false)});return()=>{current=false}},[person.key])
-  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;void saveNote()}},[saveNote])
-  useEffect(()=>{if(!draft.current.dirty)return;const timer=setTimeout(saveNote,650);return()=>clearTimeout(timer)},[note,saveNote])
-  return <div className="workspace-detail"><button className="workspace-back" onClick={onBack}><ArrowLeft size={15}/>返回候选</button><div className="detail-heading"><div><span className="section-eyebrow">{person.college}</span><h3>{person.name}</h3></div><div><ExportMenu variant="compact" label="导出档案" ariaLabel={`导出 ${person.name} 档案`} formats={['pdf','docx','xlsx','md']} getPayload={format=>({kind:'dossier',format,key:person.key,name:person.name,college:person.college})} onSuccess={({filename})=>w.setMessage(`已导出 ${filename}`)} onError={w.fail}/><button className="secondary-button" disabled={w.pending} onClick={()=>w.saveMentor(person).catch(swallow)}><Bookmark size={15}/>{saved?'已收藏':'收藏导师'}</button><button className="primary-button" onClick={()=>polaris.openMentor(person)}>导师档案</button></div></div>
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;if(savedKeyRef.current)void saveNoteRef.current()}},[])
+  useEffect(()=>{if(!draft.current.dirty||!savedKey)return;const timer=setTimeout(saveNote,650);return()=>clearTimeout(timer)},[note,savedKey,saveNote])
+  return <div className="workspace-detail"><button className="workspace-back" onClick={onBack}><ArrowLeft size={15}/>返回候选</button><div className="detail-heading"><div><span className="section-eyebrow">{person.college}</span><h3>{person.name}</h3></div><div><ExportMenu variant="compact" label="导出档案" ariaLabel={`导出 ${person.name} 档案`} formats={['pdf','docx','xlsx','md','txt']} getPayload={format=>({kind:'dossier',format,key:person.key,name:person.name,college:person.college})} onSuccess={({filename})=>w.setMessage(`已导出 ${filename}`)} onError={w.fail}/><button className="secondary-button" disabled={w.pending} onClick={()=>w.saveMentor(person).catch(swallow)}><Bookmark size={15}/>{saved?'已收藏':'收藏导师'}</button><button className="primary-button" onClick={()=>polaris.openMentor(person)}>导师档案</button></div></div>
     {loading?<WorkbenchDetailSkeleton/>:detail&&<div className="detail-layout"><aside className="detail-notes"><h4>我的选择记录</h4>{saved?<><label htmlFor="mentor-contact-status">联系进度</label><select id="mentor-contact-status" value={saved.status} disabled={w.pending} onChange={event=>w.mutate('/workbench/items/'+person.key,'PATCH',{status:event.target.value}).catch(swallow)}>{Object.entries(statusNames).map(([key,label])=><option value={key} key={key}>{label}</option>)}</select><label htmlFor="mentor-private-note">导师备注</label><textarea id="mentor-private-note" value={note} maxLength={2000} placeholder="记录你的方向、联系进展和需要比较的问题" onChange={event=>{const text=event.target.value;draft.current={note:text,dirty:true};sessionStorage.setItem(draftKey,text);setNote(text);setNoteStatus('editing')}} onBlur={saveNote}/><div className="detail-note-actions"><button className="primary-button" disabled={w.pending||!draft.current.dirty} onClick={saveNote}>{noteStatus==='error'?'重试保存':'保存备注'}</button><small role="status">{({saved:'已保存 · 自动保存',editing:'等待保存',saving:'保存中…',error:'尚未保存'})[noteStatus]}</small></div></>:<p>收藏这位导师后，可记录联系进度与个人备注。</p>}</aside><div className="detail-facts">{w.state.fieldOptions.filter(field=>detail[field.key]!=null&&detail[field.key]!=='').map(field=>{const value=['doctoral_evidence','profile_evidence','admissions'].includes(field.key)?formatDisciplineText(display(detail[field.key],field)):field.key==='academic_summary'?formatAcademicSummary(detail[field.key],person.professional_title)||display(detail[field.key],field):display(detail[field.key],field);return <section key={field.key}><h4>{field.label}</h4><p>{value}</p></section>})}{person.student_count!=null&&<small>{w.state.rosterYear}年名册 · 全专业</small>}<section><h4>资料来源</h4><div className="detail-sources">{detail.sources.map(source=>source.url?<a href={source.url} target="_blank" rel="noopener noreferrer" key={source.id}>{source.title}<ExternalLink size={12}/></a>:<span key={source.id}>{source.title}{source.year?' · '+source.year:''}</span>)}</div></section></div></div>}
   </div>
 }
-export default function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=false}){
+export default memo(function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=false}){
   const w=useWorkspace(),[list,setList]=useState('all'),[query,setQuery]=useState(''),[college,setCollege]=useState(''),[status,setStatus]=useState(''),[sort,setSort]=useState('recent'),[discover,setDiscover]=useState(false),[directory,setDirectory]=useState({rows:[],total:0}),[finding,setFinding]=useState(false),[displayMode,setDisplayMode]=useState('cards'),[detail,setDetail]=useState(null),[name,setName]=useState(''),[naming,setNaming]=useState(null),[dirPage,setDirPage]=useState(0),[visibleCount,setVisibleCount]=useState(24),[analysis,setAnalysis]=useState('ratings'),[rules,setRules]=useState([]),[matching,setMatching]=useState(null),[linking,setLinking]=useState(false),[chartCollege,setChartCollege]=useState('')
   const body=useRef(null),positions=useRef(new Map()),scrollKey='library:'+(detail?.key||'')
   useLayoutEffect(()=>{if(body.current)body.current.scrollTop=positions.current.get(scrollKey)||0},[scrollKey,Boolean(w.state)])
@@ -78,7 +83,7 @@ export default function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=fal
   const all=state?.items||[],activeList=state?.lists.find(item=>item.id===list)
   const shown=useMemo(()=>{
     if(discover)return directory.rows
-    const rows=all.filter(item=>(!matching||matching.has(item.key))&&(list==='all'||activeList?.keys.includes(item.key))&&(!college||item.college===college||item.college?.split(/[、,，]+/).map(s=>s.trim()).some(part=>part===college||part.startsWith(college+'（')||part.startsWith(college+'(')))&&(!status||item.status===status)&&(!query||[item.name,item.college,item.personal_directions,item.research_areas,item.academic_summary,item.directions,item.professional_title,item.note].some(text=>text?.toLowerCase().includes(query.toLowerCase()))))
+    const rows=all.filter(item=>(!matching||matching.has(item.key))&&(list==='all'||activeList?.keys.includes(item.key))&&(!college||item.college===college||splitMentorColleges(item.college).includes(college))&&(!status||item.status===status)&&(!query||[item.name,item.college,item.personal_directions,item.research_areas,item.academic_summary,item.directions,item.professional_title,item.note].some(text=>text?.toLowerCase().includes(query.toLowerCase()))))
     return rows.toSorted((a,b)=>sort==='rating'?(b.rating??-1)-(a.rating??-1):sort==='stipend'?(b.stipend_monthly_min??-1)-(a.stipend_monthly_min??-1):sort==='name'?a.name.localeCompare(b.name,'zh-CN'):(b.addedAt||'').localeCompare(a.addedAt||''))
   },[all,directory,discover,list,activeList,college,status,query,sort,matching])
   if(!state)return <section className="app-page-panel library-page" aria-labelledby="library-page-title"><header className="page-header"><h2 id="library-page-title">候选库</h2></header><div className="workbench-body">{w.error?<><p className="workspace-error">{w.error}</p><button className="secondary-button" onClick={w.refresh}>重试</button></>:<WorkbenchSkeleton/>}</div></section>
@@ -95,7 +100,7 @@ export default function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=fal
   const scatter={type:'scatter',title:'培养体验与月补助记录',x:'rating',y:['stipend_record'],color_by:'college',rows:moneyRows,columns:[{key:'name',label:'导师'},{key:'rating',label:'培养体验评分 / 5'},{key:'stipend_record',label:'月补助记录低值（元）'},{key:'college',label:'学院'},{key:'stipend_text',label:'补助与支付条件'}]}
   const scatterColors=pointColors(scatter)
   const tableRows=shown.map(row=>{const dir=row.personal_directions||row.research_areas||row.directions;return {...row,direction_summary:(dir?formatDisciplineText(dir):'')||formatAcademicSummary(row.academic_summary,row.professional_title)||null}})
-  const distinctSavedColleges=new Set(all.flatMap(row=>(row.college||'').split(/[、,，]+/).map(s=>s.replace(/[（(].*$/,'').trim()).filter(Boolean))).size
+  const distinctSavedColleges=new Set(all.flatMap(row=>splitMentorColleges(row.college))).size
   return <section className="app-page-panel library-page" aria-labelledby="library-page-title"><header className="page-header"><h2 id="library-page-title">候选库</h2></header><div className="workbench-body" ref={body} onScroll={event=>positions.current.set(scrollKey,event.currentTarget.scrollTop)}>
     {<>
       {w.error&&<div className="workspace-error" role="alert">{w.error}<button aria-label="关闭工作台提示" onClick={()=>w.setError('')}><X size={14}/></button></div>}
@@ -103,7 +108,7 @@ export default function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=fal
       {(detail?<MentorDetail person={detail} onBack={()=>setDetail(null)}/>:<>
         <div className="workspace-summary"><div><span>已收藏候选</span><strong>{all.length}</strong></div><div><span>涉及学院</span><strong>{distinctSavedColleges}</strong></div><div><span>重点联系</span><strong>{all.filter(row=>row.status==='priority').length}</strong></div><div className="workspace-summary-actions">{onOpenMentors&&<button type="button" className="secondary-button" onClick={()=>onOpenMentors()}><Search size={14}/>多维查看导师</button>}<button className="primary-button" onClick={()=>{setDiscover(value=>!value);setQuery('');setStatus('')}}><Plus size={15}/>{discover?'返回已收藏':'添加导师'}</button></div></div>
         <div className="workspace-library-layout"><aside className="workspace-lists"><button className={list==='all'?'selected':''} onClick={()=>{setList('all');setDiscover(false)}}><Bookmark size={14}/>全部候选<span>{all.length}</span></button>{state.lists.map(item=><div className="workspace-list-line" key={item.id}><button className={list===item.id?'selected':''} onClick={()=>{setList(item.id);setDiscover(false)}}>{item.name}<span>{item.keys.length}</span></button><button className="list-delete" aria-label={'删除清单 '+item.name} onClick={()=>w.mutate('/workbench/lists/'+item.id,'DELETE').then(()=>setList('all')).catch(swallow)}><X size={12}/></button></div>)}<button className="new-list-button" onClick={()=>startName('lists')}><FolderPlus size={14}/>新建清单</button></aside>
-        <div className="workspace-library-main"><div className="workspace-toolbar"><label className="workspace-search"><Search size={15}/><input aria-label={discover?'查找要添加的导师':'搜索收藏导师'} placeholder={discover?'姓名、方向或学院':'搜索姓名、方向或备注'} value={query} onChange={event=>setQuery(event.target.value)}/></label><select aria-label="按学院筛选候选" value={college} onChange={event=>setCollege(event.target.value)}><option value="">全部学院</option>{state.colleges.map(value=><option key={value}>{value}</option>)}</select>{!discover&&<select aria-label="按联系状态筛选" value={status} onChange={event=>setStatus(event.target.value)}><option value="">全部进度</option>{Object.entries(statusNames).map(([key,label])=><option value={key} key={key}>{label}</option>)}</select>}<select aria-label="候选排序" value={sort} onChange={event=>setSort(event.target.value)}><option value="recent">{discover?'综合排序':'最近收藏'}</option><option value="rating">培养体验评分</option><option value="stipend">补助记录低值</option><option value="name">姓名拼音</option></select>{!discover&&<ExportMenu variant="compact" label="导出报告" ariaLabel="多格式导出候选列表" disabled={!shown.length} showPresets={true} getPayload={format=>({kind:'mentors',format,keys:shown.map(row=>row.key),includeNotes:true,title:activeList?`${activeList.name} · 候选清单`:'我的候选库导师清单'})} onSuccess={({filename})=>w.setMessage(`已导出 ${filename}`)} onError={w.fail}/>}{!discover&&<button className="workspace-export-data" disabled={!shown.length} onClick={()=>w.exportReport('csv',undefined,'library',shown.map(row=>row.key))}><Download size={13}/>导出当前结果</button>}<div className="view-switch"><button aria-label="候选卡片视图" className={displayMode==='cards'?'selected':''} onClick={()=>setDisplayMode('cards')}><LayoutGrid size={14}/></button><button aria-label="候选表格视图" className={displayMode==='table'?'selected':''} onClick={()=>setDisplayMode('table')}><Table2 size={14}/></button></div></div>
+        <div className="workspace-library-main"><div className="workspace-toolbar"><label className="workspace-search"><Search size={15}/><input aria-label={discover?'查找要添加的导师':'搜索收藏导师'} placeholder={discover?'姓名、方向或学院':'搜索姓名、方向或备注'} value={query} onChange={event=>setQuery(event.target.value)}/></label><select aria-label="按学院筛选候选" value={college} onChange={event=>setCollege(event.target.value)}><option value="">全部学院</option>{state.colleges.map(value=><option key={value}>{value}</option>)}</select>{!discover&&<select aria-label="按联系状态筛选" value={status} onChange={event=>setStatus(event.target.value)}><option value="">全部进度</option>{Object.entries(statusNames).map(([key,label])=><option value={key} key={key}>{label}</option>)}</select>}<select aria-label="候选排序" value={sort} onChange={event=>setSort(event.target.value)}><option value="recent">{discover?'综合排序':'最近收藏'}</option><option value="rating">培养体验评分</option><option value="stipend">补助记录低值</option><option value="name">姓名拼音</option></select>{!discover&&<ExportMenu variant="compact" label="导出报告" ariaLabel="多格式导出候选列表" disabled={!shown.length} showPresets={true} getPayload={format=>({kind:'mentors',format,keys:shown.map(row=>row.key),includeNotes:true,title:activeList?`${activeList.name} · 候选清单`:'我的候选库导师清单'})} onSuccess={({filename})=>w.setMessage(`已导出 ${filename}`)} onError={w.fail}/>}{!discover&&<button className="workspace-export-data" disabled={!shown.length} onClick={()=>w.exportReport('csv',undefined,'library',shown.map(row=>row.key))}><Download size={13}/>导出当前结果</button>}<div className="view-switch" role="group" aria-label="候选展示模式"><button type="button" aria-label="候选卡片视图" aria-pressed={displayMode==='cards'} className={displayMode==='cards'?'selected':''} onClick={()=>setDisplayMode('cards')}><LayoutGrid size={14}/></button><button type="button" aria-label="候选表格视图" aria-pressed={displayMode==='table'} className={displayMode==='table'?'selected':''} onClick={()=>setDisplayMode('table')}><Table2 size={14}/></button></div></div>
         {!discover&&<AnalysisViews rules={rules} setRules={setRules} onApply={applyRules} onClear={()=>{setRules([]);setMatching(null);setChartCollege('')}} onSave={()=>startName('views')}/>}
         <div className="workspace-results-heading"><h4>{discover?'查找导师':activeList?.name||'全部候选'}</h4><span>{finding?'查找中…':discover?directory.total+'位匹配 · 本页'+shown.length+'位':shown.length+'位导师'}</span></div>
         {discover&&finding&&!shown.length?<WorkbenchSkeleton cards={6} withSummary={false}/>:!shown.length?<div className="workspace-empty"><Bookmark size={28}/><h4>{discover?'没有匹配的导师':query||college||status||matching?'没有匹配的候选':activeList?'清单为空':'候选库为空'}</h4><p>{discover?'试试导师姓名或更具体的研究方向。':activeList?'从全部候选中选择导师加入这份清单。':'从对话或查看导师中收藏，建立你的专属候选库。'}</p>{!discover&&!query&&!college&&!status&&!matching&&<button className="primary-button" onClick={()=>activeList?setList('all'):setDiscover(true)}>{activeList?'查看全部候选':'查找导师'}<ChevronRight size={14}/></button>}</div>:displayMode==='table'?<DataTable rows={tableRows} columns={[{key:'name',label:'导师'},{key:'college',label:'学院'},{key:'professional_title',label:'职称'},{key:'rating',label:'培养体验评分 / 5'},{key:'direction_summary',label:'研究方向'},{key:'internship',label:'实习情况'},{key:'stipend_text',label:'补助与支付条件'}]} purpose="comparison" layout="table" pageSize={discover?30:12} caption="我的候选导师"/>:<div className="mentor-tile-grid">{shown.slice(0,discover?30:visibleCount).map(person=><MentorCard key={person.key} person={person} onDetail={setDetail} list={state.lists.length>0} activeList={activeList}/>)}</div>}
@@ -113,4 +118,4 @@ export default function WorkspaceLayer({active=true,onAsk,onOpenMentors,busy=fal
       </>)}
     </>}
   </div></section>
-}
+})

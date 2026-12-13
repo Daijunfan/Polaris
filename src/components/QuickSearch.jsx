@@ -1,4 +1,5 @@
-import React,{useDeferredValue,useEffect,useMemo,useRef,useState} from 'react'
+import React,{memo,useDeferredValue,useEffect,useMemo,useRef,useState} from 'react'
+import { isImeComposing } from '../utils/keyboard.js'
 import {Bookmark,Check,ChevronDown,CornerDownLeft,GraduationCap,MessageCircleQuestion,RotateCcw,Search,Sparkles,X} from 'lucide-react'
 import {Avatar,FlagChips,MatchRing,Stars} from './MentorInsight.jsx'
 import ExportMenu from './ExportMenu.jsx'
@@ -6,14 +7,14 @@ import {usePolaris} from '../insights.jsx'
 import {useWorkspace} from '../workspace.jsx'
 import {nameVariants} from '../../lib/insights.js'
 import {MENTOR_FILTER_GROUPS,MENTOR_FILTER_MAP,computeFacetCounts,filterMentors,shortCollegeName,splitMentorColleges} from '../../lib/mentor-filters.js'
-import {formatDirectionLine,formatDisciplineText} from '../presentation.js'
+import {formatDirectionLine} from '../presentation.js'
 import {loadQuickSearchSessionFilters,saveQuickSearchSessionFilters} from '../quick-search-session.js'
 import {QuickSearchSkeleton} from './Skeleton.jsx'
 
 const PRIORITY_COLLEGES=['网络空间安全学院','计算机学院','人工智能学院','软件学院']
 const HOT_FILTER_IDS=['internship_ok','no_clock','no_paper','doctoral','dir_llm','dir_6g']
 
-export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}){
+export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}){
   const polaris=usePolaris(),w=useWorkspace()
   const sessionInit=useMemo(()=>loadQuickSearchSessionFilters(),[])
   const init=sessionInit||{}
@@ -131,6 +132,7 @@ export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}
     onAsk(`详细分析${item.name}（${item.college}）的研究方向、培养风格与优缺点风险，结合评价归纳与公开档案说明。`)
   }
   function onKeyDown(event){
+    if(isImeComposing(event))return
     if(event.key==='Escape'){
       if(query){event.preventDefault();setQuery('')}
       return
@@ -303,4 +305,4 @@ export default function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}
     </ul>}
     <footer className="qs-kbd-legend" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开档案</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> 向北极星提问</span></footer>
   </section>
-}
+})

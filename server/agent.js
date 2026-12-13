@@ -4,14 +4,14 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {createToolRuntime,toolDefinitions} from '../lib/tools.js'
 import {emptyUsage,addUsage} from './store.js'
 import {streamCompletion,normalizeUsage} from './provider.js'
-import {compactContext,contextMessages,outputLimit,estimateTokens,refreshDataContext} from './context.js'
+import {compactContext,contextMessages,outputLimit,estimateTokens,refreshDataContext,sanitizeModelMessages} from './context.js'
 import {reviewAnswer,requestedMentorCount} from './review.js'
 import {artifactKey,publicArtifact,publicText,publicMessages,selectedArtifacts,mentorRanking} from '../lib/presentation.js'
 import {createActivity,toolActivity} from './activity.js'
 import {answerPolicy,narrativeRequested} from '../lib/answer-policy.js'
 import {createAnswerStream,deliveryMessages} from './delivery.js'
 import {workbenchToolDefinition,profileToolDefinition} from './workbench-tool.js'
-import {exportToolDefinition} from './export.js'
+import {buildWorkspaceReportExportPayload, exportToolDefinition} from './export.js'
 import {profilePrompt} from '../lib/profile.js'
 import {mentorNotesForRows} from '../lib/data.js'
 import {nameVariants} from '../lib/insights.js'
@@ -161,6 +161,53 @@ function finalizeBestEffortArtifacts(assistant, question) {
   }
 }
 
+async function dispatchAgentToolCall({ tool, runtime, workbench, profiles, exportService, signal, chat }) {
+  if (tool.name === 'export_file' && exportService) {
+    const out = await exportService.executeTool(tool.args, runtime, { signal, chat })
+    signal.throwIfAborted()
+    return out
+  }
+  if (tool.name === 'workspace' && tool.args?.action === 'report' && ['xlsx', 'pdf', 'docx', 'txt'].includes(String(tool.args?.format || '').toLowerCase()) && exportService) {
+    const out = await exportService.executeTool(buildWorkspaceReportExportPayload(tool.args, { forTool: true }), runtime, { signal, chat })
+    signal.throwIfAborted()
+    return out
+  }
+  if (tool.name === 'workspace' && workbench) return workbench.execute(tool.args, runtime)
+  if (tool.name === 'profile' && profiles) return profiles.execute(tool.args)
+  return runtime.execute(tool.name, tool.args)
+}
+
+function finalizeAgentFailure({ assistant, chat, activity, emit, signal, error }) {
+  const terminalStatus = signal.aborted ? 'canceled' : 'error'
+  for (const t of assistant.tools || []) {
+    if (t.status === 'running') {
+      t.status = terminalStatus
+      t.summary = signal.aborted ? '已停止' : '未完成'
+    }
+  }
+  for (const step of assistant.activity || []) {
+    if (step.status === 'running') {
+      step.status = terminalStatus
+      step.finishedAt = new Date().toISOString()
+    }
+  }
+  activity.finish(terminalStatus)
+  assistant.status = terminalStatus
+  assistant.error = signal.aborted
+    ? (signal.reason === 'shutdown' ? '服务重启中断了生成，可以直接重试' : '已停止生成')
+    : error.message
+  assistant.artifactsPending = false
+  for (const artifact of assistant.artifacts) {
+    delete artifact._streamLimit
+    emit('artifact', artifact)
+  }
+  chat.modelMessages = sanitizeModelMessages(chat.modelMessages)
+  const lastModel = chat.modelMessages.at(-1)
+  if (assistant.content.trim() && !(lastModel?.role === 'assistant' && lastModel.content === assistant.content)) {
+    chat.modelMessages.push({ role: 'assistant', content: assistant.content })
+  }
+}
+
 export async function runAgent({chat,text,replacesMessageId,data,dataRevision,config,store,workbench,profiles,exportService,emit,signal}) {
   const previewBudget=Math.max(36000,Math.min(96000,Math.floor((config.contextWindow||65536)*0.25)))
   const refreshed=refreshDataContext(chat,dataRevision)
@@ -173,8 +220,7 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
   if(chat.messages.length===2)chat.title=[...(text||chat.latestUserText)].slice(0,32).join('')
   const runtime=createToolRuntime(data,chat.tables),sources=new Map(),cache=new Map()
   const allRequests=chat.messages.filter(message=>message.role==='user').map(message=>message.content),requests=allRequests.slice(-8)
-  let rounds=0,calls=0,stalled=0,toolErrorsInRow=0,repairs=0,forceCompaction=false,selectionContext=false,lastVerdict=null
-  emit('start',{message:assistant,title:chat.title,chat:{...store.publicChat(chat),running:true}});store.save(chat)
+  let rounds=0,calls=0,stalled=0,toolErrorsInRow=0,repairs=0,forceCompaction=false,selectionContext=false,lastVerdict=null,persistedTerminal=false
   const activity=createActivity(assistant,emit)
   async function request(messages,definitions,options={}){
     let usage
@@ -186,7 +232,39 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
       const normalized=normalizeUsage(usage);addUsage(assistant.usage,normalized)
       if(!auxiliary&&usage?.prompt_tokens!=null)chat.context={...chat.context,inputTokens:usage.prompt_tokens}
       const entry=store.recordUsage(chat,normalized,config.model,Date.now()-started,options.purpose,{reasoningEffort:requestConfig.reasoningEffort})
-      emit('usage',{turn:assistant.usage,chat:chat.usage,total:store.usage(),entry,context:store.publicChat(chat).context})
+      emit('usage',{turn:assistant.usage,chat:chat.usage,total:store.usage(),entry,context:store.publicContext?store.publicContext(chat):store.publicChat(chat).context})
+    }
+  }
+  async function emitArtifactsProgressively(artifacts){
+    let pacedRanking=false,pacedTables=0
+    const pacedSet=new Set()
+    for(const artifact of artifacts){
+      const isTable=artifact.type==='table'&&Array.isArray(artifact.rows)&&artifact.rows.length>1
+      const isRank=isTable&&mentorRanking(artifact)
+      const shouldPace=isTable&&(isRank?!pacedRanking:pacedTables<2)
+      if(shouldPace){
+        if(isRank)pacedRanking=true;else pacedTables++
+        pacedSet.add(artifact)
+        artifact._streamLimit=0
+      }
+    }
+    for(const artifact of artifacts){
+      signal.throwIfAborted()
+      if(!pacedSet.has(artifact)){emit('artifact',artifact);continue}
+      const total=artifact.rows.length,revealCap=Math.min(total,8)
+      for(let count=1;count<=revealCap;count++){
+        signal.throwIfAborted()
+        const isLast=count===total
+        if(isLast)delete artifact._streamLimit
+        else artifact._streamLimit=count
+        emit('artifact',{...artifact,rows:artifact.rows.slice(0,count),...(artifact.row_notes?{row_notes:artifact.row_notes.slice(0,count)}:{}),...(!isLast?{streaming:true,expected_rows:total}:{})})
+        if(!isLast)await delay(48,undefined,{signal})
+      }
+      if(revealCap<total){
+        signal.throwIfAborted()
+        delete artifact._streamLimit
+        emit('artifact',artifact)
+      }
     }
   }
   async function deliver(plan){
@@ -194,9 +272,10 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
     assistant.artifacts=selectedArtifacts(assistant.artifacts,chat.latestUserText)
     // Ranked recommendation cards already carry per-person notes; comparisons and charts get a short written conclusion.
     const structured=assistant.artifacts.length>0&&assistant.artifacts.every(mentorRanking)&&!narrativeRequested(chat.latestUserText||'')
-    activity.begin('delivery',structured?'整理结果':'生成回答')
+    activity.begin('delivery',structured?'整理并呈现结果':'生成回答')
     assistant.artifactsPending=false
-    for(const artifact of assistant.artifacts)emit('artifact',artifact)
+    const artifactStream=emitArtifactsProgressively(assistant.artifacts)
+    artifactStream.catch(()=>{})
     let reply
     const rows=assistant.artifacts.length?assistant.artifacts.flatMap(table=>table.rows):assistant.tools.flatMap(tool=>runtime.tables[tool.result?.ref]?.rows||[])
     const facts=[...new Map(assistant.tools.filter(tool=>tool.status==='complete'&&tool.result?.ref).map(tool=>[tool.result.ref,tool])).values()]
@@ -252,6 +331,7 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
       }
     }
     if(structured){
+      await artifactStream
       reply={role:'assistant',content:JSON.stringify({results:assistant.artifacts.map(artifact=>({title:artifact.title,ref:artifact.from,rows:artifact.rows.map((row,index)=>({name:row.name||row.mentor_name,college:row.college,note:artifact.row_notes?.[index]}))}))})}
     }else{
       const recipients=/邮件|写信|套磁/.test(chat.latestUserText||'')?[...new Set(evidence.flatMap(packet=>(packet.rows||[]).map(row=>row.contact_email).filter(Boolean)))]:[]
@@ -259,21 +339,46 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
       const stream=createAnswerStream((text,content)=>{assistant.content=content;emit('delta',{text,content})},initial,assistant.artifacts.map(publicArtifact).filter(Boolean),chat.latestUserText)
       try{reply=await request(deliveryMessages(chat,assistant,plan,mentorNotesForRows(data.mentors,rows,data.mentor_notes),evidence),undefined,{purpose:'delivery',maxTokens:outputLimit(config),onActivity(event){if(event.type==='writing')activity.update('正在输出回答')},onDelta:delta=>stream.write(delta)})}
       catch(error){
+        await artifactStream.catch(()=>{})
         // The written conclusion is optional when real charts are ready; never lose a finished result to a malformed summary.
         if(!(error.protocolError&&assistant.artifacts.length&&!assistant.content.trim()))throw error
         assistant.recoveries||=[];assistant.recoveries.push({kind:'delivery_protocol',at:new Date().toISOString()})
       }
       finally{try{stream.finish()}catch(error){if(!assistant.artifacts.length)throw error}}
+      await artifactStream
       if(!assistant.content.trim()&&!assistant.artifacts.length)throw new Error('回答没有生成，请重试此问题')
       reply={role:'assistant',...reply,content:assistant.content||JSON.stringify({results:assistant.artifacts.map(artifact=>({title:artifact.title,rows:artifact.rows.length}))})}
     }
+    const priorModelMessages=[...chat.modelMessages]
     chat.modelMessages[chat.modelMessages.length-1]=reply
     assistant.artifactsPending=false
     assistant.status='complete';activity.finish();assistant.progress=null
+    const priorMessages=replacesMessageId?[...chat.messages]:null
     if(replacesMessageId)chat.messages=chat.messages.filter(message=>message.id!==replacesMessageId)
+    for(const artifact of assistant.artifacts||[])delete artifact._streamLimit
+    chat.tables=runtime.tables;assistant.sources=[...sources.values()]
+    // Durable commit point is the authoritative chat file rename.
+    // Roll back messages & modelMessages if the chat file itself failed to commit;
+    // if only the secondary index/search cache failed after the chat file committed, keep memory aligned with disk.
+    try{
+      store.save(chat)
+      store.flush?.()
+    }catch(saveError){
+      if(saveError?.chatFileCommitted){
+        console.error(`[Polaris] 对话 ${chat.id} 主文件已落盘，次级索引写入失败（稍后自动补写）：`, saveError.message)
+        persistedTerminal=true
+        return assistant
+      }
+      if(priorMessages)chat.messages=priorMessages
+      chat.modelMessages=priorModelMessages
+      throw saveError
+    }
+    persistedTerminal=true
     return assistant
   }
   try{
+    emit('start',{message:assistant,title:chat.title,chat:{...store.publicChat(chat),running:true}})
+    store.save(chat)
     activity.begin('catalog','读取资料范围')
     const directory={datasets:runtime.execute('catalog').datasets.map(({name,count,columns})=>({name,count,columns:columns.map(column=>`${column.key}:${column.label}:${column.type}`),notes:Object.fromEntries(columns.filter(column=>column.description||column.examples).map(column=>[column.key,[column.description,column.examples?.length?'例：'+column.examples.join('/'):null].filter(Boolean).join(' ')]))}))}
     activity.finish()
@@ -313,12 +418,13 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
       const system=(composing?selectionPrompt+`\n目录：${JSON.stringify(directory)}`:systemPrompt(data,directory))+(requirement?`\n${requirement.default?'本轮先给少量高匹配候选':'本题人数要求'}：${requirement.perGroup?'每类':'合计'}${requirement.maximum?'最多':''}${requirement.count}位${requirement.groups?`，分${requirement.groups}类`:''}。${sizes?`未指定各类人数时按${sizes.join('、')}位分配，各类名单不重复；以真实数据生成名单后再说明。`:''}`:'' )+(refreshed&&rounds===0?'\n会话执行版本已更新，请按当前资料重新查询，历史答复只用于理解指代。':'')+(composing?`\n${prepared.ok?'名单已就绪，直接给简短结论与来源，不再查询或修改。':`当前要完成：${prepared.issues.join('；')}`}当前图表：${JSON.stringify(assistant.artifacts.map(table=>({id:table.id,title:table.title,rows:table.rows.length,names:table.rows.map(row=>row.name||row.mentor_name)})))}。`:finish?'\n已有资料已保留，请现在直接整理最终结论与现有图表，结束重复探索。':'')
       const persona=profiles?profilePrompt(profiles.read()):''
       const workspaceIntent=/收藏|候选库|工作台|清单|方案|模板|备注|个人记录|记下|导出|报告|撤销|移出|联系进度/.test(requests.join(' '))
-      const exportIntent=Boolean(exportService)&&/导出|excel|xlsx|pdf|word|docx|文档|表格|报表|下载|保存为|生成文件|清单|对比报告|5星|五星/i.test(requests.join(' '))
+      const exportIntent=Boolean(exportService)&&/导出|excel|xlsx|pdf|word|docx|markdown|md|txt|纯文本|文本文件|文档|表格|报表|下载|保存为|生成文件|清单|对比报告|5星|五星/i.test(requests.join(' '))
       const profileIntent=profiles&&/记住|画像|以后(?:都|默认)|默认(?:按|用)|我的(?:情况|条件|偏好)|我是(?:统考|保研|直博)|改成|更新(?:一下)?我的/.test(chat.latestUserText||'')
-      const exportNote=exportService&&(exportIntent||workspaceIntent)?'\n若用户要求导出 Excel(.xlsx)、PDF(.pdf)、Word(.docx) 或 Markdown(.md)，直接调用 export_file 生成下载卡片；不支持 PPT/PPTX。':''
+      const exportNote=exportService&&(exportIntent||workspaceIntent)?'\n若用户要求导出 Excel(.xlsx)、PDF(.pdf)、Word(.docx)、Markdown(.md) 或纯文本(.txt)，直接调用 export_file 生成下载卡片；不支持 PPT/PPTX。':''
       const contextualSystem=system+(persona?`\n${persona}`:'')+exportNote+`\n本段对话的最近用户要求（按时间排列，最新明确变更优先，其余仍沿用）：${JSON.stringify(requests)}`
       const definitions=[...agentToolDefinitions,...(workbench&&workspaceIntent?[workbenchToolDefinition]:[]),...(exportService&&(exportIntent||workspaceIntent)?[exportToolDefinition]:[]),...(profileIntent?[profileToolDefinition]:[])]
       const compacted=await compactContext({chat,system:contextualSystem,tools:definitions,config,request,force:forceCompaction})
+      signal.throwIfAborted()
       if(forceCompaction&&!compacted)throw new Error('当前模型无法容纳必要资料，请在设置中选择更大容量的模型')
       forceCompaction=false
       if(compacted){store.save(chat);emit('context',{compactions:chat.context.compactions})}
@@ -366,6 +472,7 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
           throw new Error('模型没有返回结果，请重试此问题')
         }
         const verdict=await reviewAnswer({chat,assistant,answer:plan,data})
+        signal.throwIfAborted()
         lastVerdict=verdict
         assistant.reviews||=[];assistant.reviews.push(verdict)
         if(!verdict.ok){
@@ -384,7 +491,10 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
         return await deliver(plan)
       }
       let useful=false
-      for(const call of reply.tool_calls){
+      for(let callIdx=0;callIdx<reply.tool_calls.length;callIdx++){
+        const call=reply.tool_calls[callIdx]
+        if(callIdx>0)await new Promise(resolve=>setImmediate(resolve))
+        signal.throwIfAborted()
         const tool={id:call.id,name:call.function.name,status:'running',args:null};assistant.tools.push(tool);calls++
         activity.begin('tool',toolActivity(tool.name));emit('tool_start',tool)
         let result,reused=false,entry,replayed=false
@@ -396,21 +506,11 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
           entry=nonCached?null:cache.get(key);reused=Boolean(entry)
           if(reused)activity.update('使用已查资料')
           if(!entry){
-            let execResult
-            if(tool.name==='export_file'&&exportService){
-              execResult=await exportService.executeTool(tool.args,runtime)
-            }else if(tool.name==='workspace'&&tool.args?.action==='report'&&['xlsx','pdf','docx'].includes(String(tool.args?.format||'').toLowerCase())&&exportService){
-              execResult=await exportService.executeTool({format:tool.args.format,kind:tool.args.scope==='library'?'preset':'comparison',preset:tool.args.scope==='library'?'library':undefined,scope:tool.args.scope,from:tool.args.from,mentors:tool.args.mentors,name:tool.args.name,include_notes:tool.args.include_notes},runtime)
-            }else if(tool.name==='workspace'&&workbench){
-              execResult=workbench.execute(tool.args,runtime)
-            }else if(tool.name==='profile'&&profiles){
-              execResult=profiles.execute(tool.args)
-            }else{
-              execResult=runtime.execute(tool.name,tool.args)
-            }
+            const execResult=await dispatchAgentToolCall({tool,runtime,workbench,profiles,exportService,signal,chat})
             entry={result:execResult}
             if(!nonCached)cache.set(key,entry)
           }
+          signal.throwIfAborted()
           result=entry.result;if(tool.name==='profile')emit('profile',result.profile);if(tool.name==='workspace')emit('workspace',{changed:true});if(result.file){assistant.files||=[];assistant.files.push(result.file);emit('file',result.file)};replayed=reused&&Boolean(result.ref)&&!chat.modelMessages.includes(entry.message)
           if(!reused||replayed)useful=true
           tool.status='complete';tool.summary=result.message|| (result.artifact?`${result.artifact.rows.length} 条 · ${result.artifact.title}`:result.returned!=null?`${result.returned} / ${result.total} 条`:'资料范围已读取')
@@ -425,7 +525,10 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
             if(index>=0)assistant.artifacts[index]=result.artifact
             else if(!assistant.artifacts.some(artifact=>artifactKey(artifact)===artifactKey(result.artifact)))assistant.artifacts.push(result.artifact)
           }
-        }catch(error){tool.status='error';tool.summary=error.message;result={error:error.message,...(error.code?{code:error.code,requiredTier:error.requiredTier}:{}),hint:'按当前字段与参数修正这一步，已有ref仍可使用。'}}
+        }catch(error){
+          if(signal.aborted)throw error
+          tool.status='error';tool.summary=error.message;result={error:error.message,...(error.code?{code:error.code}:{}),hint:'按当前字段与参数修正这一步，已有ref仍可使用。'}
+        }
         activity.finish(tool.status==='error'?'error':'complete',tool.status==='complete'&&['search','query','join','aggregate','visualize'].includes(tool.name)&&!tool.reused?{tool:tool.name,count:tool.name==='visualize'?result?.artifact?.rows?.length:result?.total,...(typeof tool.args?.from==='string'&&!/^t\d+$/.test(tool.args.from)?{dataset:tool.args.from}:{})}:{});emit('tool_end',{tool,sources:assistant.sources})
         const preview=reused&&result.ref&&!replayed?{ref:result.ref,total:result.total,returned:result.returned,reused:true,note:'相同查询已经返回过，完整结果仍在ref中。继续使用该ref，不再重复查询。'}:resultForModel(result,tool.name,tool.args,data,previewBudget)
         const message={role:'tool',tool_call_id:call.id,content:JSON.stringify(preview)}
@@ -434,7 +537,7 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
       }
       const hadError=reply.tool_calls.length>0&&assistant.tools.slice(-reply.tool_calls.length).some(tool=>tool.status==='error')
       toolErrorsInRow=useful?0:hadError?toolErrorsInRow+1:toolErrorsInRow
-      stalled=useful?0:stalled+1;chat.tables=runtime.tables;store.save(chat)
+      stalled=useful?0:stalled+1;chat.tables=runtime.tables;store.save(chat,{defer:true})
     }
     if(canDeliverBestEffort(assistant,lastVerdict)){
       finalizeBestEffortArtifacts(assistant,chat.latestUserText)
@@ -444,11 +547,11 @@ export async function runAgent({chat,text,replacesMessageId,data,dataRevision,co
     }
     throw new Error('结果还未整理完整，请重试此问题')
   }catch(error){
-    activity.finish(signal.aborted?'canceled':'error');assistant.status=signal.aborted?'canceled':'error'
-    assistant.error=signal.aborted?(signal.reason==='shutdown'?'服务重启中断了生成，可以直接重试':'已停止生成'):error.message
-    assistant.artifactsPending=false
-    for(const artifact of assistant.artifacts)emit('artifact',artifact)
-    if(assistant.content.trim())chat.modelMessages.push({role:'assistant',content:assistant.content})
+    finalizeAgentFailure({assistant,chat,activity,emit,signal,error})
     throw error
-  }finally{chat.tables=runtime.tables;assistant.sources=[...sources.values()];store.save(chat)}
+  }finally{
+    for(const artifact of assistant.artifacts||[])delete artifact._streamLimit
+    chat.tables=runtime.tables;assistant.sources=[...sources.values()]
+    if(!persistedTerminal){try{store.save(chat);store.flush?.()}catch{}}
+  }
 }

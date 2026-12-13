@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('polarisDesktop', {
     ipcRenderer.on('polaris:download-done', listener)
     return () => ipcRenderer.removeListener('polaris:download-done', listener)
   },
+  onDownloadFailed: callback => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('polaris:download-failed', listener)
+    return () => ipcRenderer.removeListener('polaris:download-failed', listener)
+  },
   onOpenSettings: callback => {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()

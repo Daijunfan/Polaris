@@ -1,7 +1,9 @@
+import { sanitizeFilename } from '../lib/formatting.js'
+
 export async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, { ...options, headers: { 'Content-Type': 'application/json', ...options.headers }, body: options.body == null || typeof options.body === 'string' ? options.body : JSON.stringify(options.body) })
   const body = await response.json()
-  if (!response.ok) { const error = new Error(body.error || `请求失败（${response.status}）`); Object.assign(error,{status:response.status,code:body.code,requiredTier:body.requiredTier}); throw error }
+  if (!response.ok) { const error = new Error(body.error || `请求失败（${response.status}）`); Object.assign(error, { status: response.status, code: body.code }); throw error }
   return body
 }
 
@@ -18,8 +20,10 @@ async function readEvents(response, onEvent) {
     const name = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim()
     const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
     if (!name || !data) return
+    let payload
+    try { payload = JSON.parse(data) }
+    catch { return }
     if (name === 'done' || name === 'error') ended = true
-    const payload = JSON.parse(data)
     if (payload.reconnect) reconnect = true
     onEvent(name, payload)
   }
@@ -39,16 +43,41 @@ async function readEvents(response, onEvent) {
 }
 
 export async function observeChat(id, onEvent, signal) {
+  let attempt = 0
+  let lastSyncSig = null
+  const syncSignature = payload => {
+    const last = payload?.messages?.at?.(-1)
+    if (!last) return `empty:${payload?.running ? 1 : 0}`
+    const artRows = (last.artifacts || []).reduce((sum, a) => sum + (a?.rows?.length || 0), 0)
+    return `${last.id}:${last.status}:${(last.content || '').length}:${(last.tools || []).length}:${(last.activity || []).length}:${artRows}:${payload?.running ? 1 : 0}`
+  }
   while (!signal.aborted) {
     try {
       const response = await fetch(`/api/chats/${id}/events`, { signal })
-      const result = await readEvents(response, onEvent)
+      if (signal.aborted) return
+      const result = await readEvents(response, (eventName, payload) => {
+        if (eventName === 'sync') {
+          const sig = syncSignature(payload)
+          if (lastSyncSig !== null && sig !== lastSyncSig) attempt = 0
+          lastSyncSig = sig
+        } else if (['delta', 'progress', 'tool_start', 'tool_end', 'artifact', 'file', 'usage', 'done'].includes(eventName)) {
+          attempt = 0
+        }
+        onEvent(eventName, payload)
+      })
       if (!result.reconnect) return
     } catch (error) {
       if (signal.aborted) return
       if (error.status >= 400 && error.status < 500) throw error
+      attempt += 1
+      if (attempt >= 15) throw new Error('与本地服务断连时间过长，请刷新页面或重试。')
     }
-    await new Promise(resolve => setTimeout(resolve, 1000))
+    const waitMs = Math.min(8000, 1000 * Math.pow(2, Math.max(0, attempt - 1)))
+    await new Promise(resolve => {
+      const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, waitMs)
+      const onAbort = () => { clearTimeout(timer); resolve() }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
   }
 }
 
@@ -62,8 +91,8 @@ export const tokenNumber = value => new Intl.NumberFormat('zh-CN').format(value 
 export function downloadFile(filename, content, type = 'text/plain;charset=utf-8') {
   const blob = content instanceof Blob ? content : new Blob([content], { type })
   const href = URL.createObjectURL(blob), link = document.createElement('a')
-  link.href = href; link.download = filename; link.click()
-  setTimeout(() => URL.revokeObjectURL(href), 1500)
+  link.href = href; link.download = sanitizeFilename(filename, 'polaris-export'); link.click()
+  setTimeout(() => URL.revokeObjectURL(href), 60000)
 }
 
 function filenameFromHeaders(headers, fallback) {
@@ -81,12 +110,25 @@ function filenameFromHeaders(headers, fallback) {
   return fallback
 }
 
-export async function exportFile(payload) {
-  const response = await fetch('/api/export', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  })
+export async function exportFile(payload, { timeoutMs = 45000 } = {}) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let response
+  try {
+    response = await fetch('/api/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('导出生成超时，请缩小范围或换一种格式重试')
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
   if (!response.ok) {
     let body = {}
     try { body = await response.json() } catch {}

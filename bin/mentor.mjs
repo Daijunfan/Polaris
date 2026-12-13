@@ -6,14 +6,8 @@ import { parseArgs } from 'node:util'
 import { loadData } from '../lib/data.js'
 import { createToolRuntime, toolDefinitions } from '../lib/tools.js'
 import { workbenchToolDefinition, profileToolDefinition } from '../server/workbench-tool.js'
-import {
-  buildComparisonDocument,
-  buildDossierDocument,
-  buildFromMentors,
-  buildInsights,
-  exportDocument,
-  resolvePresetFilter,
-} from '../lib/export/index.js'
+import { writeFileAtomicSync } from '../lib/fs-utils.js'
+import { isMentorSchemaTable, resolveMentorSelector } from '../lib/mentor-directory.js'
 import { mentorComparisonFields } from '../lib/fields.js'
 import { publicSource } from '../lib/presentation.js'
 
@@ -50,7 +44,7 @@ const help = `${APP_NAME} — 给 Agent 的可组合数据工具
       --replace              替换已有图表（布尔；具体 id 可从 --json 传入）
       --discard a,b          移除本轮多余图表 id
 
-导出：node bin/mentor.mjs export --format xlsx|pdf|docx|md|html|csv [--preset five_star|zero_risk|internship_no_clock|doctoral|all]
+导出：node bin/mentor.mjs export --format xlsx|pdf|docx|md|txt|html|csv [--preset five_star|zero_risk|internship_no_clock|doctoral|all]
       [--mode list|comparison|dossier] [--mentors 姓名1,姓名2] [--college 学院] [--query 关键词] [--filters id1,id2] [--from -] [--out 输出路径]
 
 工作台：--action read|save|compare|restore|report --scope library|comparison --server 本机网址
@@ -212,30 +206,56 @@ async function main () {
   if (command === 'export') {
     const format = String(values.format || args.format || 'xlsx').toLowerCase().trim()
     if (format === 'ppt' || format === 'pptx') {
-      throw new Error('暂不支持导出 PPT/PPTX 格式，请选择 xlsx、pdf、docx、md、html 或 csv')
+      throw new Error('暂不支持导出 PPT/PPTX 格式，请选择 xlsx、pdf、docx、md、txt、html 或 csv')
     }
+    const {
+      buildArtifactDocument,
+      buildComparisonDocument,
+      buildDossierDocument,
+      buildFromMentors,
+      buildInsights,
+      exportDocument,
+      resolvePresetFilter,
+    } = await import('../lib/export/index.js')
     const insightState = buildInsights(data)
     const preset = values.preset || args.preset
     const exportMode = values.mode || args.mode || 'list'
-    const rawNames = values.mentors ? splitComma(values.mentors) : (Array.isArray(args.mentors) ? args.mentors.map(m => typeof m === 'string' ? m : m?.name).filter(Boolean) : [])
+    const hasExplicitMentors = values.mentors !== undefined || Array.isArray(args.mentors)
+    const rawSelectors = values.mentors !== undefined
+      ? splitComma(values.mentors)
+      : (Array.isArray(args.mentors) ? args.mentors : [])
     const colleges = values.college ? splitComma(values.college) : (values.colleges ? splitComma(values.colleges) : (Array.isArray(args.colleges) ? args.colleges : []))
     const queryStr = values.query ?? args.query ?? ''
     const filterIds = values.filters ? splitComma(values.filters) : (Array.isArray(args.filters) ? args.filters : [])
 
     let rows = []
+    let pipedTable = null
     if (args.from === '-') {
       const piped = await readStdinJson()
-      rows = Array.isArray(piped?.rows) ? piped.rows : Array.isArray(piped) ? piped : []
+      if (piped && !Array.isArray(piped) && Array.isArray(piped.rows)) {
+        pipedTable = piped
+        rows = piped.rows
+      } else {
+        rows = Array.isArray(piped) ? piped : []
+      }
     } else if (preset) {
       const resolved = resolvePresetFilter(preset, { allMentors: insightState.list, query: queryStr, colleges, extraFilters: filterIds })
       rows = resolved.mentors
-    } else if (rawNames.length) {
-      rows = rawNames.flatMap(name => insightState.list.filter(m => m.name === name && (!colleges.length || colleges.some(c => m.college?.includes(c)))))
+    } else if (hasExplicitMentors) {
+      if (!rawSelectors.length) throw new Error('请至少指定 1 位导师')
+      rows = rawSelectors.map(sel => {
+        const hit = resolveMentorSelector(sel, insightState, { colleges, data })
+        if (!hit) {
+          const label = typeof sel === 'string' ? sel : (sel?.name || sel?.mentor_name || sel?.key || sel?.mentor_id || JSON.stringify(sel))
+          throw new Error(`未找到指定导师：${label}`)
+        }
+        return hit
+      })
     } else {
       const resolved = resolvePresetFilter('all', { allMentors: insightState.list, query: queryStr, colleges, extraFilters: filterIds })
       rows = resolved.mentors
     }
-    if (!rows.length) throw new Error('没有符合条件的导师可导出')
+    if (!rows.length) throw new Error('没有符合条件的数据可导出')
 
     const collectSources = list => {
       const ids = new Set(list.flatMap(r => r?.source_ids || []))
@@ -243,21 +263,60 @@ async function main () {
     }
 
     let doc
-    if (exportMode === 'dossier') {
-      const target = insightState.byKey.get(rows[0].key) || insightState.list.find(m => m.name === rows[0].name) || rows[0]
+    const preservePipedCols = args.from === '-' && exportMode === 'list' && (
+      !isMentorSchemaTable({ rows, columns: pipedTable?.columns }) ||
+      (Array.isArray(pipedTable?.columns) && pipedTable.columns.length > 0)
+    )
+    let exportedCount = rows.length
+    if (preservePipedCols) {
+      const cols = Array.isArray(pipedTable?.columns) && pipedTable.columns.length
+        ? pipedTable.columns
+        : Object.keys(rows[0] || {}).map(key => ({ key, label: key, type: typeof rows[0]?.[key] }))
+      doc = buildArtifactDocument({
+        artifacts: [{
+          id: 'cli-stdin',
+          type: 'table',
+          title: values.title || args.title || '北极星查询结果导出',
+          columns: cols,
+          rows,
+          sources: Array.isArray(pipedTable?.sources) ? pipedTable.sources : collectSources(rows),
+        }],
+        title: values.title || args.title || '北极星查询结果导出',
+      })
+    } else if (exportMode === 'dossier') {
+      if (rows.length > 1) {
+        const distinctNames = [...new Set(rows.map(r => r.name).filter(Boolean))]
+        if (distinctNames.length === 1) {
+          const matchedColleges = [...new Set(rows.map(r => r.college).filter(Boolean))].join('、')
+          throw new Error(`同名导师「${distinctNames[0]}」在多个学院存在（${matchedColleges}），请使用 --college 指定学院`)
+        }
+        throw new Error(`档案模式（--mode dossier）仅支持导出单人档案，当前匹配到 ${rows.length} 位导师，请缩小筛选条件或改用 --mode list / comparison`)
+      }
+      const row0 = rows[0]
+      const target = resolveMentorSelector(
+        { key: row0.key || row0.mentor_id, name: row0.name || row0.mentor_name, college: row0.college },
+        insightState,
+        { colleges, data },
+      ) || row0
       doc = buildDossierDocument({ insight: target, detail: { ...target, sources: collectSources([target]) }, fieldOptions: mentorComparisonFields })
+      exportedCount = 1
     } else if (exportMode === 'comparison') {
-      doc = buildComparisonDocument({ rows, insights: insightState, fields: mentorComparisonFields.map(f => f.key), title: values.title || args.title || '导师对比分析报告' })
+      doc = buildComparisonDocument({
+        rows,
+        insights: insightState,
+        fields: mentorComparisonFields.map(f => f.key),
+        sources: collectSources(rows),
+        title: values.title || args.title || '导师对比分析报告',
+      })
     } else {
       const title = values.title || args.title || (preset ? resolvePresetFilter(preset, { allMentors: [] }).title : '北极星导师清单')
       doc = buildFromMentors({ rows, insights: insightState, title, sources: collectSources(rows) })
     }
     const result = await exportDocument(doc, format, { filename: values.name || args.name || values.title || args.title })
     const outPath = path.resolve(values.out || args.out || result.filename)
-    fs.mkdirSync(path.dirname(outPath), { recursive: true })
-    fs.writeFileSync(outPath, result.body, Buffer.isBuffer(result.body) ? undefined : 'utf8')
+    writeFileAtomicSync(outPath, result.body, { mode: 0o644, dirMode: 0o755 })
     const bytes = Buffer.isBuffer(result.body) ? result.body.length : Buffer.byteLength(String(result.body), 'utf8')
-    process.stdout.write(JSON.stringify({ ok: true, path: outPath, filename: result.filename, format: result.extension, bytes, count: rows.length }, null, 2) + '\n')
+    process.stdout.write(JSON.stringify({ ok: true, path: outPath, filename: result.filename, format: result.extension, bytes, count: exportedCount }, null, 2) + '\n')
     return
   }
   const runtime = createToolRuntime(data)

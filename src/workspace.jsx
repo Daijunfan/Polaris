@@ -1,6 +1,7 @@
-import React,{createContext,useCallback,useContext,useEffect,useRef,useState} from 'react'
+import React,{createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react'
 import {api,downloadFile} from './api.js'
 import {useToast} from './toast.jsx'
+import {isElectronDesktop} from './utils/keyboard.js'
 
 const Context=createContext(null)
 export const useWorkspace=()=>useContext(Context)
@@ -43,18 +44,15 @@ export function WorkspaceProvider({children}){
     }
     return next
   })},[mutate,toast])
-  const addCompare=useCallback(person=>mutate(now=>{
-    const exists=now.comparison.find(item=>person.key?item.key===person.key:item.name===(person.name||person.mentor_name)&&(!person.college||item.college===person.college))
-    return {path:'/workbench/comparison',method:'PATCH',body:exists?{remove:[person]}:{add:[person]}}
-  }),[mutate])
   const exportReport=useCallback(async(format='html',snapshot,scope,keys)=>{
     try{
       await queue.current.catch(()=>{})
       const response=await fetch('/api/workbench/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format,snapshot,scope,keys})})
       if(!response.ok){const body=await response.json();throw Object.assign(new Error(body.error),body)}
-      const blob=await response.blob();downloadFile((scope==='library'?'导师候选库':snapshot?current.current?.snapshots.find(item=>item.id===snapshot)?.name||'导师对比报告':'导师对比报告').replace(/[\\/:*?"<>|]/g,'_')+'.'+format,blob,response.headers.get('content-type')||blob.type);setMessage('报告已下载')
+      const blob=await response.blob();downloadFile((scope==='library'?'导师候选库':snapshot?current.current?.snapshots.find(item=>item.id===snapshot)?.name||'导师对比报告':'导师对比报告').replace(/[\\/:*?"<>|]/g,'_')+'.'+format,blob,response.headers.get('content-type')||blob.type);if(!isElectronDesktop())setMessage('报告已下载')
     }catch(e){fail(e)}
   },[fail,setMessage])
-  const value={state,pending:Boolean(pending),error,view,open,close:()=>setView(null),setView,setError,setMessage,refresh,mutate,saveMentor,addCompare,exportReport,fail}
+  const close=useCallback(()=>setView(null),[])
+  const value=useMemo(()=>({state,pending:Boolean(pending),error,view,open,close,setView,setError,setMessage,refresh,mutate,saveMentor,exportReport,fail}),[state,pending,error,view,open,close,setMessage,refresh,mutate,saveMentor,exportReport,fail])
   return <Context.Provider value={value}>{children}</Context.Provider>
 }

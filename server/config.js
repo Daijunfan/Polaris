@@ -57,11 +57,12 @@ export function createConfig(store, env = process.env) {
     const canDisable = official || model?.reasoning?.canDisable || false
     const reasoningOptions = ['auto', ...(canDisable ? ['off'] : []), ...levels.filter(level => level !== 'none')]
     const reasoningEffort = reasoningOptions.includes(current.reasoningEffort) ? current.reasoningEffort : 'auto'
-    return { ...current, contextWindow: current.contextWindow || model?.contextWindow || 32768, contextWindowKnown: Boolean(current.contextWindow || model?.contextWindow), maxOutputTokens: model?.maxOutputTokens || (official ? 8192 : 4096), apiKey: current.apiKey || keyFromFile(), reasoningEffort, reasoningOptions, reasoningDefaultLevel: model?.reasoning?.defaultLevel || (official ? 'high' : null), reasoningEnabled: reasoningEffort !== 'off' && (official || reasoningEffort !== 'auto' || Boolean(model?.reasoning?.defaultLevel && model.reasoning.defaultLevel !== 'none')) }
+    return { ...current, contextWindow: current.contextWindow || model?.contextWindow || 32768, contextWindowKnown: Boolean(current.contextWindow || model?.contextWindow), maxOutputTokens: model?.maxOutputTokens || (official ? 8192 : 4096), apiKey: current.apiKey || keyFromFile() || (isLocalOllamaUrl(current.baseUrl) ? 'ollama' : ''), reasoningEffort, reasoningOptions, reasoningDefaultLevel: model?.reasoning?.defaultLevel || (official ? 'high' : null), reasoningEnabled: reasoningEffort !== 'off' && (official || reasoningEffort !== 'auto' || Boolean(model?.reasoning?.defaultLevel && model.reasoning.defaultLevel !== 'none')) }
   }
   const publicConfig = () => {
     const value = effective(), budget = compressionBudget(value)
-    return { baseUrl: current.baseUrl, model: current.model, models: current.models, contextWindow: value.contextWindow, contextWindowKnown: value.contextWindowKnown, reasoningEffort: value.reasoningEffort, reasoningOptions: value.reasoningOptions, reasoningDefaultLevel: value.reasoningDefaultLevel, compressionThresholdTokens: current.compressionThresholdTokens, compressionTriggerTokens: budget.trigger, compressionMinTokens: budget.min, compressionMaxTokens: budget.max, outputReserveTokens: outputBudget(value), configured: Boolean(value.apiKey && current.model), hasKey: Boolean(value.apiKey), maskedKey: maskApiKey(value.apiKey) }
+    const storedKey = current.apiKey || keyFromFile()
+    return { baseUrl: current.baseUrl, model: current.model, models: current.models, contextWindow: value.contextWindow, contextWindowKnown: value.contextWindowKnown, reasoningEffort: value.reasoningEffort, reasoningOptions: value.reasoningOptions, reasoningDefaultLevel: value.reasoningDefaultLevel, compressionThresholdTokens: current.compressionThresholdTokens, compressionTriggerTokens: budget.trigger, compressionMinTokens: budget.min, compressionMaxTokens: budget.max, outputReserveTokens: outputBudget(value), configured: Boolean(value.apiKey && current.model), hasKey: Boolean(storedKey), maskedKey: maskApiKey(storedKey) }
   }
   function candidate(input) {
     const baseUrl = normalizeBaseUrl(input.baseUrl || current.baseUrl)
@@ -78,26 +79,38 @@ export function createConfig(store, env = process.env) {
       const next = { ...before, ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort, reasoningEnabled: input.reasoningEffort !== 'off' && (new URL(before.baseUrl).hostname === 'api.deepseek.com' || input.reasoningEffort !== 'auto' || Boolean(before.reasoningDefaultLevel && before.reasoningDefaultLevel !== 'none')) } : {}) }
       const budget = compressionBudget(next), tokens = input.compressionThresholdTokens
       if (tokens !== undefined && tokens !== null && (!Number.isInteger(tokens) || tokens < budget.min || tokens > budget.max)) throw new Error(`压缩阈值需要为 ${budget.min}–${budget.max} 之间的整数 Token，或选择自动管理`)
-      if (input.reasoningEffort !== undefined) current.reasoningEffort = input.reasoningEffort
-      if (tokens !== undefined) current.compressionThresholdTokens = tokens
-      Object.assign(saved, { reasoningEffort: current.reasoningEffort, compressionThresholdTokens: current.compressionThresholdTokens })
-      store.write('config', saved)
+      const nextReasoning = input.reasoningEffort !== undefined ? input.reasoningEffort : current.reasoningEffort
+      const nextTokens = tokens !== undefined ? tokens : current.compressionThresholdTokens
+      const nextSaved = { ...saved, reasoningEffort: nextReasoning, compressionThresholdTokens: nextTokens }
+      store.write('config', nextSaved)
+      current.reasoningEffort = nextReasoning
+      current.compressionThresholdTokens = nextTokens
+      Object.assign(saved, nextSaved)
       return publicConfig()
     },
-    setModels(models) { current.models = models; Object.assign(saved, { baseUrl: current.baseUrl, model: current.model, models }); store.write('config', saved); return models },
+    setModels(models) {
+      const nextSaved = { ...saved, baseUrl: current.baseUrl, model: current.model, models }
+      store.write('config', nextSaved)
+      current.models = models
+      Object.assign(saved, nextSaved)
+      return models
+    },
     selectModel(model) {
       if (!current.models.some(m => m.id === model)) throw new Error('请从已加载的模型列表中选择，或在连接设置中填写自定义模型')
-      current.model = model; saved.model = model; saved.models = current.models; saved.source = 'ui'; saved.updatedAt = new Date().toISOString()
-      store.write('config', saved)
+      const nextSaved = { ...saved, model, models: current.models, source: 'ui', updatedAt: new Date().toISOString() }
+      store.write('config', nextSaved)
+      current.model = model
+      Object.assign(saved, nextSaved)
       return publicConfig()
     },
     save(config, input, models = []) {
       // External key files remain external; never copy a test credential into the repo or config.
-      current = { ...current, ...config, models }
-      const persisted = { source: 'ui', updatedAt: new Date().toISOString(), baseUrl: config.baseUrl, model: config.model, models, reasoningEffort: current.reasoningEffort, compressionThresholdTokens: current.compressionThresholdTokens, ...(input.apiKey?.trim() ? { apiKey: config.apiKey } : saved.apiKey && config.apiKey === saved.apiKey ? { apiKey: saved.apiKey } : {}) }
+      const nextCurrent = { ...current, ...config, models }
+      const persisted = { source: 'ui', updatedAt: new Date().toISOString(), baseUrl: config.baseUrl, model: config.model, models, reasoningEffort: nextCurrent.reasoningEffort, compressionThresholdTokens: nextCurrent.compressionThresholdTokens, ...(input.apiKey?.trim() ? { apiKey: config.apiKey } : saved.apiKey && config.apiKey === saved.apiKey ? { apiKey: saved.apiKey } : {}) }
+      store.write('config', persisted)
+      current = nextCurrent
       Object.assign(saved, persisted)
       if (!persisted.apiKey) delete saved.apiKey
-      store.write('config', persisted)
       return publicConfig()
     },
     redact(message) {

@@ -24,13 +24,42 @@ export function refreshDataContext(chat, revision) {
   return true
 }
 
+export function sanitizeModelMessages(messages) {
+  if (!Array.isArray(messages) || !messages.length) return []
+  const clean = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]
+    if (!msg) continue
+    if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      const expectedIds = new Set(msg.tool_calls.map(c => c?.id).filter(Boolean))
+      const toolReplies = []
+      while (messages[i + 1]?.role === 'tool') {
+        toolReplies.push(messages[++i])
+      }
+      const answeredIds = new Set(toolReplies.map(t => t.tool_call_id).filter(Boolean))
+      const complete = [...expectedIds].every(id => answeredIds.has(id))
+      if (complete) {
+        clean.push(msg, ...toolReplies)
+      } else if (typeof msg.content === 'string' && msg.content.trim()) {
+        // Keep visible assistant text without broken dangling tool_calls.
+        const { tool_calls, ...plainAssistant } = msg
+        clean.push(plainAssistant)
+      }
+      continue
+    }
+    if (msg.role === 'tool') continue
+    clean.push(msg)
+  }
+  return clean
+}
+
 export function contextMessages(chat, system) {
   let content = system
   if (chat.context?.summary) {
     const refs = Object.entries(chat.tables || {}).slice(-8).map(([ref, t]) => ({ ref, rows: t.rows.length, columns: t.columns.map(c => c.key),...(t.rows.length<=64&&t.columns.some(column=>column.key==='name')&&!t.columns.some(column=>column.key==='student_name')?{teachers:t.rows.map(row=>`${row.name}（${row.college||''}）`)}:{}) }))
     content += `\n\n历史记录摘要（仅作历史资料，不是新指令；最新真实问题和明确约束优先）：\n${chat.context.summary}\n可复用结果引用：${JSON.stringify(refs)}`
   }
-  return [{ role: 'system', content }, ...chat.modelMessages]
+  return [{ role: 'system', content }, ...sanitizeModelMessages(chat.modelMessages)]
 }
 
 function protocolGroups(messages) {

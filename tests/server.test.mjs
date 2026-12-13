@@ -320,11 +320,18 @@ test('工具前导和未通过核对的草稿不发布，交付正文之后不�
   })
   const delivered=events.filter(item=>item.event==='delta')
   assert.ok(delivered.length>=2)
-  assert.ok(delivered.every((item,index)=>index===0||item.data.content.startsWith(delivered[index-1].data.content)))
-  assert.match(delivered[0].data.content,/推荐付俊松、郭燕慧、杨文川三位/)
+  const cumulative=[]
+  for(const item of delivered){
+    const prev=cumulative.at(-1)||''
+    const next=item.data.content??(prev+(item.data.text||''))
+    assert.ok(next.startsWith(prev))
+    cumulative.push(next)
+  }
+  assert.match(cumulative[0],/^推荐付俊松/)
+  assert.match(cumulative.at(-1),/推荐付俊松、郭燕慧、杨文川三位/)
   assert.doesNotMatch(response.text,/不应发布的工具前导/)
   const published=events.findIndex(item=>item.event==='delta')
-  assert.ok(events.slice(published+1).every(item=>item.event!=='progress'||item.data.content===undefined||item.data.content.startsWith(delivered[0].data.content)))
+  assert.ok(events.slice(published+1).every(item=>item.event!=='progress'||item.data.content===undefined||item.data.content.startsWith(cumulative[0])))
   assert.deepEqual(app.store.get(chat.id).messages.at(-1).reviews.map(review=>review.ok),[false,true])
 })
 test('停止生成后保留部分回答、记录未计量请求，并能继续同一对话', async () => {
@@ -354,7 +361,7 @@ test('模型尚未结束时即可读到正文，多次流式增量与最终保�
   while(true){const next=await reader.read();if(next.done)break;raw+=decoder.decode(next.value)}
   const deltas=raw.split('\n\n').filter(block=>block.startsWith('event: delta')).map(block=>JSON.parse(block.match(/^data: (.+)$/m)[1]))
   assert.ok(deltas.length>=2)
-  assert.ok(deltas.every((delta,index)=>index===0||delta.content.startsWith(deltas[index-1].content)))
+  assert.ok(deltas.every((delta,index)=>typeof delta.text==='string'&&(delta.content===undefined||index===0||deltas[index-1].content===undefined||delta.content.startsWith(deltas[index-1].content))))
   assert.equal(deltas.map(delta=>delta.text).join(''),(await call(`/api/chats/${chat.id}`)).body.messages.at(-1).content)
 })
 test('服务商错误与半途断流不会伪装完成，可删除对话且总用量不丢失', async () => {

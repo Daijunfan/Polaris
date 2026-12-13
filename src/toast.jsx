@@ -106,7 +106,7 @@ export function ToastProvider({ children }) {
     timers.current.clear()
   }, [])
 
-  const value = useMemo(() => ({ toasts, push, success, info, error, dismiss, clear }), [toasts, push, success, info, error, dismiss, clear])
+  const value = useMemo(() => ({ push, success, info, error, dismiss, clear }), [push, success, info, error, dismiss, clear])
 
   return (
     <ToastContext.Provider value={value}>

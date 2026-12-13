@@ -32,7 +32,7 @@ export function MatchRing({match,size=44}){
   </span>
 }
 
-export const radarColors=['#1d4b8f','#d97706','#0d9488','#7c3aed']
+export const radarColors=['var(--chart-primary, #1d4b8f)','#d97706','#0d9488','#7c3aed']
 export function Radar({series,size=216,showLabels=true,active,onAxis}){
   const center=size/2,radius=size/2-(showLabels?46:10),count=fingerprintAxes.length
   const point=(index,value)=>{const angle=-Math.PI/2+index*2*Math.PI/count,d=radius*value/5;return [center+d*Math.cos(angle),center+d*Math.sin(angle)]}
@@ -159,7 +159,7 @@ export function MentorDossier({onAsk,busy}){
           </div>
           <div className="dossier-hero-side">
             {match&&<div className="dossier-match"><MatchRing match={match} size={46}/><small>契合度</small></div>}
-            <ExportMenu variant="compact" label="导出档案" ariaLabel={`导出 ${insight.name} 导师档案`} formats={['pdf','docx','xlsx','md']} getPayload={format => ({ kind: 'dossier', format, key: insight.key, name: insight.name, college: insight.college })} onSuccess={({ filename }) => w?.setMessage?.(`已导出 ${filename}`)} onError={err => w?.fail?.(err)} />
+            <ExportMenu variant="compact" label="导出档案" ariaLabel={`导出 ${insight.name} 导师档案`} formats={['pdf','docx','xlsx','md','txt']} getPayload={format => ({ kind: 'dossier', format, key: insight.key, name: insight.name, college: insight.college })} onSuccess={({ filename }) => w?.setMessage?.(`已导出 ${filename}`)} onError={err => w?.fail?.(err)} />
             {w?.state&&<button type="button" className={'dossier-save-btn'+(saved?' is-on':'')} disabled={w.pending} onClick={()=>w.saveMentor({key:insight.key,name:insight.name,college:insight.college}).catch(()=>{})}>
               <Bookmark size={14} fill={saved?'currentColor':'none'} aria-hidden="true"/>
               {saved?'已在候选库':'加入候选库'}
@@ -280,7 +280,7 @@ export function DuelPanel({rows}){
     const scored=people.map((item,index)=>({index,value:item.insight.fingerprint[axis.key]?.value})).filter(item=>item.value!=null)
     if(scored.length<2)return null
     const best=Math.max(...scored.map(item=>item.value)),top=scored.filter(item=>item.value===best)
-    return top.length===1?{axis:axis.label,winner:people[top[0].index].insight.name,value:best}:null
+    return top.length===1?{axis:axis.label,winnerKey:people[top[0].index].insight.key,value:best}:null
   }).filter(Boolean)
   return <section className="duel-panel" aria-label="导师对决">
     <div className="duel-radar"><Radar series={radarSeries} size={260}/>
@@ -289,7 +289,7 @@ export function DuelPanel({rows}){
     </div>
     <div className="duel-people" style={{'--duel-columns':Math.min(people.length,4)}}>{people.map(({insight},index)=>{
       const color=radarColors[index%radarColors.length]
-      const won=winners.filter(item=>item.winner===insight.name)
+      const won=winners.filter(item=>item.winnerKey===insight.key)
       const dup=isDup(insight)
       return <article className="duel-person" key={insight.key} style={{'--duel-color':color}}>
         <header><div><button className="duel-name" onClick={()=>polaris.openMentor(insight)}>{insight.name}</button>{dup&&<small className="duel-college">{insight.college}</small>}</div><Stars value={insight.rating}/></header>

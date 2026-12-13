@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP_NAME } from '../lib/brand.js'
 import { startServer } from '../server/index.mjs'
+import { dataDirHash } from '../server/store.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const preloadPath = path.join(__dirname, 'preload.cjs')
@@ -34,12 +35,36 @@ if (!gotLock) {
   })
 }
 
-async function printHtmlToPdf(html) {
+function withTimeout(promise, ms, message) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms) }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+async function printHtmlToPdf(html, ctx = {}) {
+  const signal = ctx?.signal || ctx?.options?.signal || null
+  if (signal?.aborted) throw new Error('已取消导出')
   await app.whenReady()
+  if (signal?.aborted) throw new Error('已取消导出')
   const tmpFile = path.join(app.getPath('temp'), `polaris-pdf-${randomUUID()}.html`)
   let pdfWin = null
+  let rejectAbort = null
+  const abortPromise = signal
+    ? new Promise((_, reject) => {
+        rejectAbort = () => {
+          if (pdfWin && !pdfWin.isDestroyed()) pdfWin.destroy()
+          reject(new Error('已取消导出'))
+        }
+        signal.addEventListener('abort', rejectAbort, { once: true })
+      })
+    : null
+  abortPromise?.catch(() => {})
+  const raceAbort = p => (abortPromise ? Promise.race([p, abortPromise]) : p)
   try {
-    await fsp.writeFile(tmpFile, String(html || ''), 'utf8')
+    await raceAbort(fsp.writeFile(tmpFile, String(html || ''), 'utf8'))
+    if (signal?.aborted) throw new Error('已取消导出')
     pdfWin = new BrowserWindow({
       width: 960,
       height: 1280,
@@ -50,17 +75,23 @@ async function printHtmlToPdf(html) {
         nodeIntegration: false,
       },
     })
-    await pdfWin.loadFile(tmpFile)
-    await pdfWin.webContents.executeJavaScript('document.fonts?.ready?.then(() => true) ?? true').catch(() => {})
-    await new Promise(resolve => setTimeout(resolve, 60))
-    const buffer = await pdfWin.webContents.printToPDF({
-      printBackground: true,
-      pageSize: 'A4',
-      preferCSSPageSize: true,
-      margins: { marginType: 'none' },
-    })
+    await raceAbort(withTimeout(pdfWin.loadFile(tmpFile), 15000, 'PDF 页面加载超时'))
+    await raceAbort(withTimeout(pdfWin.webContents.executeJavaScript('document.fonts?.ready?.then(() => true) ?? true').catch(() => {}), 5000, 'PDF 字体就绪超时')).catch(() => {})
+    if (signal?.aborted) throw new Error('已取消导出')
+    await raceAbort(new Promise(resolve => setTimeout(resolve, 60)))
+    const buffer = await raceAbort(withTimeout(
+      pdfWin.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+        preferCSSPageSize: true,
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      }),
+      25000,
+      'PDF 渲染超时',
+    ))
     return buffer
   } finally {
+    if (signal && rejectAbort) signal.removeEventListener('abort', rejectAbort)
     if (pdfWin && !pdfWin.isDestroyed()) pdfWin.destroy()
     await fsp.rm(tmpFile, { force: true }).catch(() => {})
   }
@@ -139,6 +170,10 @@ function setupDownloads() {
         const savedPath = item.getSavePath()
         if (savedPath) {
           allowedDownloadPaths.add(savedPath)
+          if (allowedDownloadPaths.size > 200) {
+            const oldest = allowedDownloadPaths.values().next().value
+            if (oldest) allowedDownloadPaths.delete(oldest)
+          }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('polaris:download-done', {
               filename: path.basename(savedPath),
@@ -146,17 +181,54 @@ function setupDownloads() {
             })
           }
         }
+      } else if (state === 'interrupted') {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('polaris:download-failed', {
+            filename,
+            reason: '文件下载中断，请重试',
+          })
+        }
       }
     })
   })
 }
 
+async function probeExistingPolaris(url, expectedDirHash) {
+  try {
+    const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) })
+    if (!res.ok) return false
+    const body = await res.json().catch(() => null)
+    if (!body?.ok || body.name !== APP_NAME) return false
+    if (body.data_dir_hash && expectedDirHash && body.data_dir_hash !== expectedDirHash) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function bootEmbeddedServer() {
   const preferredPort = Number(process.env.PORT || 3210)
+  const expectedHash = dataDirHash()
   try {
     return await startServer({ port: preferredPort, registerSignals: false })
   } catch (error) {
+    if (error?.code === 'DATA_DIR_LOCKED') {
+      const candidateUrls = [
+        error.owner?.address,
+        preferredPort ? `http://127.0.0.1:${preferredPort}` : null,
+      ].filter(Boolean)
+      for (const candidate of candidateUrls) {
+        if (await probeExistingPolaris(candidate, expectedHash)) {
+          return { address: candidate, reused: true, close: async () => {} }
+        }
+      }
+      throw error
+    }
     if (error?.code === 'EADDRINUSE' && preferredPort !== 0) {
+      const candidate = `http://127.0.0.1:${preferredPort}`
+      if (await probeExistingPolaris(candidate, expectedHash)) {
+        return { address: candidate, reused: true, close: async () => {} }
+      }
       return startServer({ port: 0, registerSignals: false })
     }
     throw error
@@ -164,13 +236,19 @@ async function bootEmbeddedServer() {
 }
 
 function createMainWindow() {
+  const workArea = screen.getPrimaryDisplay()?.workAreaSize || { width: 1440, height: 900 }
+  const width = Math.min(1360, Math.max(640, workArea.width - 32))
+  const height = Math.min(880, Math.max(520, workArea.height - 32))
+  const minWidth = Math.min(760, Math.max(560, workArea.width))
+  const minHeight = Math.min(560, Math.max(460, workArea.height))
+
   const win = new BrowserWindow({
     title: `${APP_NAME} Polaris`,
-    width: 1360,
-    height: 880,
-    minWidth: 920,
-    minHeight: 620,
-    backgroundColor: '#f8fafc',
+    width,
+    height,
+    minWidth,
+    minHeight,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#f8fafc',
     show: false,
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
@@ -182,17 +260,22 @@ function createMainWindow() {
   })
 
   let shown = false
+  let revealTimer = null
   const reveal = () => {
+    if (revealTimer) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
     if (!shown && !win.isDestroyed()) {
       shown = true
       win.show()
     }
   }
   win.once('ready-to-show', reveal)
-  setTimeout(reveal, 3000)
+  revealTimer = setTimeout(reveal, 3000)
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url) && !url.startsWith(serverAddress)) {
+    if (/^(?:https?|mailto):/i.test(url) && !url.startsWith(serverAddress)) {
       shell.openExternal(url).catch(() => {})
     }
     return { action: 'deny' }
@@ -201,18 +284,26 @@ function createMainWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith(serverAddress)) {
       event.preventDefault()
-      if (/^https?:/i.test(url)) {
+      if (/^(?:https?|mailto):/i.test(url)) {
         shell.openExternal(url).catch(() => {})
       }
     }
   })
 
   win.on('closed', () => {
+    if (revealTimer) {
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
     if (mainWindow === win) mainWindow = null
   })
 
   mainWindow = win
-  win.loadURL(serverAddress)
+  win.loadURL(serverAddress).catch(error => {
+    if (!win.isDestroyed()) {
+      dialog.showErrorBox('北极星 Polaris 界面加载失败', String(error?.message || error || '无法加载本地界面'))
+    }
+  })
   return win
 }
 
@@ -254,7 +345,7 @@ if (gotLock) {
     if (serverHandle && !quittingCleanly) {
       event.preventDefault()
       quittingCleanly = true
-      Promise.resolve(serverHandle.close())
+      withTimeout(Promise.resolve(serverHandle.close()), 4000, 'shutdown timeout')
         .catch(() => {})
         .finally(() => {
           serverHandle = null

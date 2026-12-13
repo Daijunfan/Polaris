@@ -33,7 +33,7 @@ async function providerError(response, apiKey) {
   if (response.status === 401) message = 'API Key 无效或已失效，请在连接设置中更新。'
   if (response.status === 402) message = '模型账户余额不足，请检查服务商账户。'
   if (response.status === 429) message = '模型接口请求过于频繁，请稍后重试。'
-  const detail = message.replaceAll(apiKey, '[已隐藏密钥]').slice(0, 800)
+  const detail = (apiKey ? message.replaceAll(apiKey, '[已隐藏密钥]') : message).slice(0, 800)
   if(response.status===400)message='模型服务未接受这次请求，请重试或更换模型。'
   else if(response.status===404)message='当前模型或服务地址不可用，请检查连接设置。'
   else if(response.status>=500)message='模型服务暂时不可用，请稍后重试。'
@@ -60,8 +60,6 @@ export async function discoverModels(config, signal) {
   if (!models.length) throw new Error('接口没有返回可用模型。请展开高级设置填写支持工具调用的模型 ID。')
   return models
 }
-
-export async function listModels(config, signal) { return (await discoverModels(config, signal)).map(model => model.id) }
 
 export async function testConnection(config, signal) {
   const started = Date.now()
@@ -189,7 +187,7 @@ export async function streamCompletion(config, messages, tools, { signal, onDelt
     if (!data) return
     if (data === '[DONE]') { complete = true; return }
     const chunk = JSON.parse(data)
-    if (chunk.error) throw new Error(String(chunk.error.message || '模型流返回错误').replaceAll(config.apiKey, '[已隐藏密钥]'))
+    if (chunk.error) throw new Error(config.apiKey ? String(chunk.error.message || '模型流返回错误').replaceAll(config.apiKey, '[已隐藏密钥]') : String(chunk.error.message || '模型流返回错误'))
     if (chunk.usage) onUsage(chunk.usage)
     const choice = chunk.choices?.[0]
     if (!choice) return
