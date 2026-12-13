@@ -185,7 +185,11 @@ test('packageRelease 在含空格和中文字符的目录中正常打包、校�
     const extractRoot = path.join(tmpBase, '解压 目录')
     await fsp.mkdir(extractRoot, { recursive: true })
     const tarCmd = process.platform === 'darwin' && fs.existsSync('/usr/bin/tar') ? '/usr/bin/tar' : 'tar'
-    execFileSync(tarCmd, ['-xzf', path.relative(extractRoot, result.archive)], { cwd: extractRoot, stdio: 'pipe' })
+    execFileSync(tarCmd, ['-xzf', '-'], {
+      cwd: extractRoot,
+      input: await fsp.readFile(result.archive),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
     const extracted = path.join(extractRoot, `${pkg.name}-${pkg.version}`)
     await fsp.symlink(path.join(root, 'node_modules'), path.join(extracted, 'node_modules'), 'junction')
     const catalogOut = JSON.parse(execFileSync(process.execPath, ['bin/mentor.mjs', 'catalog'], {

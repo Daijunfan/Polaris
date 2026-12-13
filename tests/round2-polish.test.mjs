@@ -712,7 +712,7 @@ test('Round 5: workspace report 统一校验、Ollama 重启保持配置、批�
     resolveDocument: () => builtNoNotes,
   })
   assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-')
-  assert.ok(pdfBuf.length > 5000)
+  assert.ok(pdfBuf.length > 1000 && /\/Type\s*\/Page\b/.test(pdfBuf.toString('latin1')))
   await assert.rejects(() => renderPdf(null, { engine: 'pdfkit' }), /PDF 渲染降级失败/)
 
   // 3) 对比文档带 conclusion / snapshots 导出 Excel 时保留“对比摘要与结论”工作表

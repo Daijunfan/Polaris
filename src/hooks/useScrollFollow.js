@@ -79,8 +79,9 @@ export function useScrollFollow({ chatId, messages, busy }) {
       followRef.current = false
       scrollBottomRef.current = null
     } else if (
-      el.scrollTop > scrollTopRef.current &&
-      (returning || el.scrollTop >= (scrollBottomRef.current ?? el.scrollHeight - el.clientHeight) - 1)
+      (el.scrollTop > scrollTopRef.current &&
+        (returning || el.scrollTop >= (scrollBottomRef.current ?? el.scrollHeight - el.clientHeight) - 1)) ||
+      (scrollBottomRef.current != null && atBottom)
     ) {
       followRef.current = true
       scrollBottomRef.current = null
