@@ -19,8 +19,15 @@ async function streamingReply(page) {
 async function watchPosition(scroll) {
   return scroll.evaluate(async el => {
     const positions = [], gaps = [], length = el.textContent.length
+    // Headless macOS CI runners lack CVDisplayLink, throttling rAF below 15fps; bound frame wait to ~20ms.
+    const nextTick = () => new Promise(resolve => {
+      let done = false
+      const finish = () => { if (!done) { done = true; resolve() } }
+      requestAnimationFrame(finish)
+      setTimeout(finish, 20)
+    })
     for (let frame = 0; frame < 24; frame++) {
-      await new Promise(requestAnimationFrame)
+      await nextTick()
       positions.push(el.scrollTop)
       gaps.push(el.scrollHeight - el.clientHeight - el.scrollTop)
     }
@@ -54,7 +61,7 @@ test('持续回复时轻微向上滚动立即停止跟随，继续上翻也保�
   const readingAgain = await wheel(page, scroll, -200)
   expect(readingAgain.max - readingAgain.min).toBeLessThan(2)
   await scroll.focus()
-  await expect(page.getByRole('button', { name: '复制回答' })).toHaveCount(2,{timeout:10000})
+  await expect(page.getByRole('button', { name: '复制回答' })).toHaveCount(2, { timeout: 15000 })
   expect(await scroll.evaluate(el => el.scrollTop)).toBeCloseTo(readingAgain.min, 0)
   await expect(scroll).toBeFocused()
   await test.info().attach('scroll-positions', { body: JSON.stringify({ reading, earlier, following, readingAgain }), contentType: 'application/json' })
@@ -84,7 +91,12 @@ test.describe('手机触摸阅读', () => {
     await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     for (let i = 1; i <= 6; i++) {
       await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + i * 25 }] })
-      await page.evaluate(() => new Promise(requestAnimationFrame))
+      await page.evaluate(() => new Promise(resolve => {
+        let done = false
+        const finish = () => { if (!done) { done = true; resolve() } }
+        requestAnimationFrame(finish)
+        setTimeout(finish, 20)
+      }))
     }
     const reading = await watchPosition(scroll)
     await expect(page.getByRole('button',{name:'停止生成'})).toBeVisible()

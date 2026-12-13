@@ -62,9 +62,10 @@ export async function startMockProvider() {
       const paragraph = i => `第 ${i} 段：这是持续生成的导师比较资料，用户可以在回复过程中向上阅读已有内容。\n\n`
       chunk({ content: Array.from({ length: 24 }, (_, i) => paragraph(i + 1)).join('') })
       let index = 24
+      const targetIndex = question.includes('继续阅读旧内容') ? 140 : 100
       const timer = setInterval(() => {
         chunk({ content: paragraph(++index) })
-        if (index === 100) { clearInterval(timer); done() }
+        if (index === targetIndex) { clearInterval(timer); done() }
       }, 50)
       res.on('close', () => clearInterval(timer)); return
     }
