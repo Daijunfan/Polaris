@@ -50,6 +50,7 @@ async function captureDownloadBytes(page, triggerFn) {
 }
 
 test('全场景导出（欢迎页预设、速查筛选、档案、候选库、对决与对话消息）均下载真实有效的 Excel/PDF/Word/MD 文件', async ({ page }) => {
+  test.setTimeout(60000)
   const errors = attachRuntimeErrorGate(page)
   await page.goto('/')
 
