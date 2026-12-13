@@ -17,6 +17,15 @@ function ToastItem({ toast, isMac, onDismiss }) {
     >
       <Icon size={15} className="toast-icon" aria-hidden="true" />
       <span className="toast-text">{toast.text}</span>
+      {toast.desktopSavedPath && window.polarisDesktop?.openPath && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={() => window.polarisDesktop.openPath(toast.desktopSavedPath)}
+        >
+          打开
+        </button>
+      )}
       {toast.desktopSavedPath && window.polarisDesktop?.showItemInFolder && (
         <button
           type="button"

@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP_NAME } from '../lib/brand.js'
+import { sanitizeFilename } from '../lib/formatting.js'
 import { startServer } from '../server/index.mjs'
 import { dataDirHash } from '../server/store.js'
 
@@ -20,6 +21,31 @@ let serverAddress = ''
 let quittingCleanly = false
 let downloadHookRegistered = false
 const allowedDownloadPaths = new Set()
+const SAFE_LOCAL_EXPORT_URL_RE = /^\/api\/(?:exports|workbench\/reports)\/([\w-]+)$/
+
+function registerAllowedPath(filePath) {
+  if (!filePath) return
+  allowedDownloadPaths.add(filePath)
+  if (allowedDownloadPaths.size > 200) {
+    const oldest = allowedDownloadPaths.values().next().value
+    if (oldest) allowedDownloadPaths.delete(oldest)
+  }
+}
+
+async function pruneOpenCacheDir() {
+  try {
+    const root = path.join(app.getPath('temp'), 'polaris-open')
+    const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => [])
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    for (const entry of entries) {
+      const full = path.join(root, entry.name)
+      const stat = await fsp.stat(full).catch(() => null)
+      if (stat && stat.mtimeMs < cutoff) {
+        await fsp.rm(full, { recursive: true, force: true }).catch(() => {})
+      }
+    }
+  } catch {}
+}
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -169,11 +195,7 @@ function setupDownloads() {
       if (state === 'completed') {
         const savedPath = item.getSavePath()
         if (savedPath) {
-          allowedDownloadPaths.add(savedPath)
-          if (allowedDownloadPaths.size > 200) {
-            const oldest = allowedDownloadPaths.values().next().value
-            if (oldest) allowedDownloadPaths.delete(oldest)
-          }
+          registerAllowedPath(savedPath)
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('polaris:download-done', {
               filename: path.basename(savedPath),
@@ -315,11 +337,66 @@ ipcMain.handle('polaris:show-in-folder', (_event, filePath) => {
   return true
 })
 
+ipcMain.handle('polaris:open-path', async (_event, filePath) => {
+  if (typeof filePath !== 'string' || !allowedDownloadPaths.has(filePath) || !fs.existsSync(filePath)) {
+    return { ok: false, error: '文件不存在或已被移除' }
+  }
+  const openError = await shell.openPath(filePath)
+  return openError ? { ok: false, error: openError } : { ok: true, filePath }
+})
+
+ipcMain.handle('polaris:open-export', async (_event, payload = {}) => {
+  if (!serverAddress) return { ok: false, error: '本地服务尚未就绪，请稍后重试' }
+  const url = typeof payload?.url === 'string' ? payload.url.trim() : ''
+  const match = url.match(SAFE_LOCAL_EXPORT_URL_RE)
+  if (!match) return { ok: false, error: '不支持打开该文件路径' }
+  const exportId = match[1]
+  try {
+    const response = await fetch(`${serverAddress}${url}`, { signal: AbortSignal.timeout(15000) })
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => null)
+      return { ok: false, error: errBody?.error || '文件暂时无法打开，请重试' }
+    }
+    const headerName = response.headers.get('x-export-filename')
+    let decodedHeaderName = ''
+    if (headerName) {
+      try { decodedHeaderName = decodeURIComponent(headerName) } catch {}
+    }
+    const cleanName = sanitizeFilename(decodedHeaderName || payload?.filename || '北极星导出', '北极星导出')
+    const buffer = Buffer.from(await response.arrayBuffer())
+    const openDir = path.join(app.getPath('temp'), 'polaris-open', exportId)
+    await fsp.mkdir(openDir, { recursive: true })
+    let targetPath = path.join(openDir, cleanName)
+    let needsWrite = true
+    try {
+      const existing = await fsp.stat(targetPath)
+      if (existing.isFile() && existing.size === buffer.length) needsWrite = false
+    } catch {}
+    if (needsWrite) {
+      try {
+        await fsp.writeFile(targetPath, buffer)
+      } catch {
+        const fallbackDir = path.join(openDir, String(Date.now()))
+        await fsp.mkdir(fallbackDir, { recursive: true })
+        targetPath = path.join(fallbackDir, cleanName)
+        await fsp.writeFile(targetPath, buffer)
+      }
+    }
+    registerAllowedPath(targetPath)
+    const openError = await shell.openPath(targetPath)
+    if (openError) return { ok: false, error: `无法打开文件：${openError}` }
+    return { ok: true, filePath: targetPath, filename: cleanName }
+  } catch (error) {
+    return { ok: false, error: error?.message || '打开文件失败，请重试' }
+  }
+})
+
 if (gotLock) {
   app.whenReady().then(async () => {
     try {
       setupMenu()
       setupDownloads()
+      void pruneOpenCacheDir()
       serverHandle = await bootEmbeddedServer()
       serverAddress = serverHandle.address
       createMainWindow()

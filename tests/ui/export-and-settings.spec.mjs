@@ -136,6 +136,38 @@ test('全场景导出（欢迎页预设、速查筛选、档案、候选库、�
   expect(msgMd.filename).toMatch(/\.md$/i)
   expect(msgMd.buffer.toString('utf8')).toContain('北极星')
 
+  // 5. Chat export_file card: clean filename prose, double-click inline PDF open, Open & Download buttons + WCAG 2A/2AA
+  await composer.fill('对话导出卡片验收：把付俊松和刘建毅导出一个PDF给我')
+  await page.getByRole('button', { name: '发送问题' }).click()
+  const expMsg = page.getByTestId('assistant-message').last()
+  const pdfCard = expMsg.getByTestId('answer-file-card').first()
+  await expect(pdfCard).toBeVisible({ timeout: 15000 })
+  await expect(pdfCard).toContainText('网安学院导师推荐名单.pdf')
+  await expect(pdfCard).toContainText('双击打开')
+  await expect(expMsg.locator('.markdown-wrap')).toContainText('网安学院导师推荐名单.pdf')
+  await expect(expMsg.locator('.markdown-wrap')).not.toContainText('无法导出')
+  await expect(expMsg.locator('.markdown-wrap')).not.toContainText('资料来源」')
+  await auditA11y(page, 'chat-export-file-card')
+
+  const inlineReqPromise = page.context().waitForEvent('request', r => /\/api\/exports\/[\w-]+\?inline=1$/.test(r.url()))
+  const popupPromise = page.context().waitForEvent('page').catch(() => null)
+  await pdfCard.dblclick()
+  const inlineReq = await inlineReqPromise
+  const inlinePopup = await Promise.race([popupPromise, page.waitForTimeout(400).then(() => null)])
+  expect(inlineReq.url()).toMatch(/\/api\/exports\/[\w-]+\?inline=1$/)
+  const inlinePdfRes = await page.request.get(inlineReq.url())
+  expect(inlinePdfRes.status()).toBe(200)
+  expect(inlinePdfRes.headers()['content-type']).toMatch(/application\/pdf/i)
+  expect(inlinePdfRes.headers()['content-disposition']).toMatch(/^inline;/i)
+  expect((await inlinePdfRes.body()).subarray(0, 5).toString('ascii')).toBe('%PDF-')
+  if (inlinePopup && !inlinePopup.isClosed()) await inlinePopup.close().catch(() => {})
+
+  const cardPdfDl = await captureDownloadBytes(page, () =>
+    pdfCard.getByRole('button', { name: /^下载/ }).click()
+  )
+  expect(cardPdfDl.filename).toMatch(/\.pdf$/i)
+  expect(cardPdfDl.buffer.subarray(0, 5).toString('ascii')).toBe('%PDF-')
+
   errors.assertClean()
 })
 

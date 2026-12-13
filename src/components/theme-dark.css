@@ -109,7 +109,8 @@
 [data-theme="dark"] .detail-notes select,
 [data-theme="dark"] .detail-notes textarea,
 [data-theme="dark"] .workspace-chart header select,
-[data-theme="dark"] .answer-files > button,
+[data-theme="dark"] .answer-file-card,
+[data-theme="dark"] .answer-file-action,
 [data-theme="dark"] .analysis-rule select,
 [data-theme="dark"] .analysis-rule input {
   background: var(--surface);
@@ -223,7 +224,8 @@
 [data-theme="dark"] .profile-pill:hover,
 [data-theme="dark"] .choice-chip:hover,
 [data-theme="dark"] .mentor-tile:hover,
-[data-theme="dark"] .answer-files > button:hover,
+[data-theme="dark"] .answer-file-card:hover,
+[data-theme="dark"] .answer-file-action:hover:not(:disabled),
 [data-theme="dark"] .workspace-export-data:not(:disabled):hover {
   border-color: var(--accent-border);
   background: var(--surface-tint);
@@ -238,6 +240,15 @@
 [data-theme="dark"] .qs-dir-mode:hover {
   background: var(--accent-soft-hover);
 }
+
+[data-theme="dark"] .answer-file-card.is-pdf .answer-file-icon { background: rgba(239, 68, 68, .16); color: #f87171; }
+[data-theme="dark"] .answer-file-card.is-xlsx .answer-file-icon,
+[data-theme="dark"] .answer-file-card.is-xls .answer-file-icon,
+[data-theme="dark"] .answer-file-card.is-csv .answer-file-icon { background: rgba(16, 185, 129, .16); color: #34d399; }
+[data-theme="dark"] .answer-file-card.is-docx .answer-file-icon,
+[data-theme="dark"] .answer-file-card.is-doc .answer-file-icon { background: rgba(59, 130, 246, .18); color: #60a5fa; }
+[data-theme="dark"] .answer-file-action.is-primary { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+[data-theme="dark"] .answer-file-action.is-primary:hover:not(:disabled) { background: var(--accent-soft-hover); }
 
 /* Primary filled buttons & active/selected pills (placed AFTER base/hover rules so active states always win) */
 [data-theme="dark"] .new-chat,

@@ -85,6 +85,10 @@ export async function startMockProvider() {
       chunk({ tool_calls: [{ index: 0, function: { arguments: json.slice(half) } }] })
       done()
     }
+    if(question.includes('对话导出卡片验收')){
+      if(completedTools===0)return call('export_file',{format:'pdf',kind:'mentors',mentors:[{name:'付俊松'},{name:'刘建毅'}],name:'网安学院导师推荐名单'},'chat-export-pdf')
+      chunk({content:'已为你生成「网安学院导师推荐名单.pdf」（共 2 位导师：付俊松、刘建毅）。你可以直接双击下方文件卡片打开查看，或点击按钮保存到本地。'});done();return
+    }
     if(question.includes('无工具续问验收')){chunk({content:'潘维民以项目为主，允许实习；鄂海红偏工程开发，技术扎实。'});done();return}
     if(question.includes('分工与比较联合验收')){
       const previous=body.messages.findLast(message=>message.role==='tool')

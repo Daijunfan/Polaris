@@ -40,14 +40,16 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   res.end(JSON.stringify(body))
 }
-function sendExport(res, { body, type, filename, name, extension, format }) {
+function sendExport(res, { body, type, filename, name, extension, format }, { inline = false } = {}) {
   const finalName = filename || name || `polaris-export.${extension || format || 'bin'}`
-  const ext = extension || format || 'bin'
+  const ext = String(extension || format || 'bin').toLowerCase()
+  const disposition = inline ? 'inline' : 'attachment'
+  const responseType = inline && ['md', 'markdown', 'csv'].includes(ext) ? 'text/plain; charset=utf-8' : type
   res.writeHead(200, {
-    'Content-Type': type,
+    'Content-Type': responseType,
     'Cache-Control': 'no-store',
     'X-Export-Filename': encodeURIComponent(finalName),
-    'Content-Disposition': `attachment; filename="polaris-export.${ext}"; filename*=UTF-8''${encodeURIComponent(finalName)}`,
+    'Content-Disposition': `${disposition}; filename="polaris-export.${ext}"; filename*=UTF-8''${encodeURIComponent(finalName)}`,
   })
   res.end(body)
 }
@@ -124,10 +126,13 @@ export function createApplication({ data = loadData(), store = createStore(), co
     active.set(chat.id, run)
     store.pin?.(chat.id)
     let visibleText = ''
+    const generatedFilenames = new Set()
     const emit = (event, payload) => {
+      if (event === 'file' && payload?.name) generatedFilenames.add(payload.name)
+      const preserveFilenames = generatedFilenames.size ? [...generatedFilenames] : undefined
       if (event === 'start' || event === 'done') payload = { ...payload, message: publicMessage(payload.message,{question:chat.latestUserText}) }
       if (event === 'tool_start') payload = publicTool(payload)
-      if (event === 'tool_end') payload = { tool: publicTool(payload.tool), sources: payload.sources.map(publicSource) }
+      if (event === 'tool_end') payload = { tool: publicTool(payload.tool, { preserveFilenames }), sources: payload.sources.map(publicSource) }
       if (event === 'artifact') {
         const streaming = Boolean(payload?.streaming), expectedRows = Number.isFinite(payload?.expected_rows) ? payload.expected_rows : undefined
         payload = publicArtifact(payload,{question:chat.latestUserText})
@@ -144,12 +149,12 @@ export function createApplication({ data = loadData(), store = createStore(), co
           visibleText = nextContent
           payload = { text: appended }
         } else {
-          const content = publicText(nextContent, { streaming: true, question: chat.latestUserText })
+          const content = publicText(nextContent, { streaming: true, question: chat.latestUserText, preserveFilenames })
           visibleText = content
           payload = { content, text: '' }
         }
       }
-      if (event === 'progress') { payload = { text: publicText(payload.text), content: publicText(payload.content), ...(payload.activity?{activity:payload.activity.map(publicActivity)}:{}) }; visibleText = payload.content }
+      if (event === 'progress') { payload = { text: publicText(payload.text), content: publicText(payload.content, { preserveFilenames }), ...(payload.activity?{activity:payload.activity.map(publicActivity)}:{}) }; visibleText = payload.content }
       if (event === 'error') payload = { ...payload, error: publicText(payload.error) }
       for (const sink of run.sinks) sink(event, payload)
     }
@@ -425,7 +430,8 @@ export function createApplication({ data = loadData(), store = createStore(), co
       const exportFileMatch=route.match(/^\/api\/exports\/([\w-]+)$/)
       if(req.method==='GET'&&exportFileMatch){
         const file=await exportService.getExport(exportFileMatch[1])
-        sendExport(res,file);return
+        const inline=url.searchParams.get('inline')==='1'||url.searchParams.get('inline')==='true'
+        sendExport(res,file,{inline});return
       }
       if(req.method==='POST'&&route==='/api/workbench/items')return json(res,200,workbench.addItems((await readBody(req)).mentors))
       if(req.method==='PUT'&&route==='/api/workbench/comparison')return json(res,200,workbench.setComparison((await readBody(req)).mentors))
@@ -443,7 +449,11 @@ export function createApplication({ data = loadData(), store = createStore(), co
       if(viewMatch&&req.method==='GET')return json(res,200,workbench.getView(viewMatch[1]))
       if(viewMatch&&req.method==='DELETE')return json(res,200,workbench.deleteView(viewMatch[1]))
       const reportMatch=route.match(/^\/api\/workbench\/reports\/([\w-]+)$/)
-      if(req.method==='GET'&&reportMatch){const file=workbench.getReport(reportMatch[1]);sendExport(res,file);return}
+      if(req.method==='GET'&&reportMatch){
+        const file=workbench.getReport(reportMatch[1])
+        const inline=url.searchParams.get('inline')==='1'||url.searchParams.get('inline')==='true'
+        sendExport(res,file,{inline});return
+      }
       const workspaceMatch=route.match(/^\/api\/workbench\/(items|lists|snapshots|templates|mentors)\/([\w-]+)(?:\/(restore))?$/)
       if(workspaceMatch){
         const [,kind,id,action]=workspaceMatch

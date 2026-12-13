@@ -142,14 +142,14 @@ const MarkdownBlock = memo(function MarkdownBlock({ type, text }) {
   return <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={STATIC_COMPONENTS}>{text}</ReactMarkdown>
 })
 
-export default memo(function Markdown({ content, onSources, streaming = false }) {
+export default memo(function Markdown({ content, onSources, streaming = false, preserveFilenames }) {
   const { lookup, openMentor } = usePolaris()
   const streamCacheRef = useRef(null)
   const blocks = useMemo(() => {
-    const next = updateStreamingMarkdownBlocks(streamCacheRef.current, content, streaming)
+    const next = updateStreamingMarkdownBlocks(streamCacheRef.current, content, streaming, { preserveFilenames })
     streamCacheRef.current = next
     return next.blocks
-  }, [content, streaming])
+  }, [content, streaming, preserveFilenames])
   const handlers = useMemo(() => ({ onSources, lookup, openMentor }), [onSources, lookup, openMentor])
   return (
     <MarkdownHandlersContext.Provider value={handlers}>

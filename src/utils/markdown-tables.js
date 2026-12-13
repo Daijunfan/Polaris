@@ -379,7 +379,7 @@ function linkifyCitations(text) {
   return text ? text.replace(/\[S(\d+)\](?!\()/g, '[S$1](#source-S$1)') : ''
 }
 
-function finalizeStreamingCache(raw, blocks, existingFrozen, existingTailStart) {
+function finalizeStreamingCache(raw, blocks, existingFrozen, existingTailStart, preserveFilenames, preserveKey) {
   let frozenBlocks = existingFrozen
   let tailRawStart = existingTailStart
   const tailSlice = raw.slice(tailRawStart)
@@ -388,10 +388,10 @@ function finalizeStreamingCache(raw, blocks, existingFrozen, existingTailStart) 
     const candidateRaw = raw.slice(0, tailRawStart + breakIdx + 2)
     const fenceCount = (candidateRaw.match(/^[ \t]*(?:```|~~~)/gm) || []).length
     if (fenceCount % 2 === 0) {
-      const committedMd = linkifyCitations(publicText(candidateRaw))
+      const committedMd = linkifyCitations(publicText(candidateRaw, { preserveFilenames }))
       const committedBlocks = splitMarkdownBlocks(committedMd)
       const tailOnly = raw.slice(tailRawStart + breakIdx + 2)
-      const tailBlocks = tailOnly ? splitMarkdownBlocks(linkifyCitations(publicText(tailOnly))) : []
+      const tailBlocks = tailOnly ? splitMarkdownBlocks(linkifyCitations(publicText(tailOnly, { preserveFilenames }))) : []
       if (committedBlocks.length + tailBlocks.length === blocks.length) {
         frozenBlocks = committedBlocks
         tailRawStart = tailRawStart + breakIdx + 2
@@ -423,17 +423,19 @@ function finalizeStreamingCache(raw, blocks, existingFrozen, existingTailStart) 
       }
     }
   }
-  return { raw, streaming: true, blocks, frozenBlocks, tailRawStart, tableMeta }
+  return { raw, streaming: true, preserveKey, blocks, frozenBlocks, tailRawStart, tableMeta }
 }
 
 // Incremental O(1)-per-row preprocessing cache for streaming Markdown responses.
 // Keeps completed leading blocks frozen and projects only newly appended table rows/tail chunks.
-export function updateStreamingMarkdownBlocks(prev, content, streaming) {
+export function updateStreamingMarkdownBlocks(prev, content, streaming, options = {}) {
+  const preserveFilenames = options?.preserveFilenames
+  const preserveKey = Array.isArray(preserveFilenames) && preserveFilenames.length ? preserveFilenames.join('\0') : ''
   const raw = content == null ? '' : String(content)
-  if (!raw) return { raw: '', streaming, blocks: [], tableMeta: null, frozenBlocks: [], tailRawStart: 0 }
-  if (prev && prev.raw === raw && prev.streaming === streaming) return prev
+  if (!raw) return { raw: '', streaming, preserveKey, blocks: [], tableMeta: null, frozenBlocks: [], tailRawStart: 0 }
+  if (prev && prev.raw === raw && prev.streaming === streaming && (prev.preserveKey || '') === preserveKey) return prev
 
-  if (streaming && prev && prev.streaming && raw.length > prev.raw.length && raw.startsWith(prev.raw)) {
+  if (streaming && prev && prev.streaming && (prev.preserveKey || '') === preserveKey && raw.length > prev.raw.length && raw.startsWith(prev.raw)) {
     const delta = raw.slice(prev.raw.length)
     if (
       prev.tableMeta &&
@@ -446,7 +448,7 @@ export function updateStreamingMarkdownBlocks(prev, content, streaming) {
       if (newLines.length > 0 && newLines.every(l => isGfmTableRow(l, prev.tableMeta.cols))) {
         const cleanDeltaRows = newLines
           .map(line => {
-            const projected = publicText(`${prev.tableMeta.rawHeader}\n${line}`).trim()
+            const projected = publicText(`${prev.tableMeta.rawHeader}\n${line}`, { preserveFilenames }).trim()
             const pLines = projected.split('\n')
             const rowLine = pLines.length >= 3 ? pLines.slice(2).join('\n').trim() : ''
             return linkifyCitations(rowLine)
@@ -458,6 +460,7 @@ export function updateStreamingMarkdownBlocks(prev, content, streaming) {
           return {
             raw,
             streaming: true,
+            preserveKey,
             blocks: nextBlocks,
             frozenBlocks: prev.frozenBlocks,
             tailRawStart: prev.tailRawStart,
@@ -468,16 +471,16 @@ export function updateStreamingMarkdownBlocks(prev, content, streaming) {
     }
 
     const tailSlice = raw.slice(prev.tailRawStart)
-    const tailMarkdown = linkifyCitations(publicText(tailSlice))
+    const tailMarkdown = linkifyCitations(publicText(tailSlice, { preserveFilenames }))
     const tailBlocks = splitMarkdownBlocks(tailMarkdown)
     const blocks = prev.frozenBlocks.length ? [...prev.frozenBlocks, ...tailBlocks] : tailBlocks
-    return finalizeStreamingCache(raw, blocks, prev.frozenBlocks, prev.tailRawStart)
+    return finalizeStreamingCache(raw, blocks, prev.frozenBlocks, prev.tailRawStart, preserveFilenames, preserveKey)
   }
 
-  const markdown = linkifyCitations(publicText(raw))
+  const markdown = linkifyCitations(publicText(raw, { preserveFilenames }))
   const blocks = splitMarkdownBlocks(markdown)
   if (!streaming) {
-    return { raw, streaming: false, blocks, frozenBlocks: [], tailRawStart: 0, tableMeta: null }
+    return { raw, streaming: false, preserveKey, blocks, frozenBlocks: [], tailRawStart: 0, tableMeta: null }
   }
-  return finalizeStreamingCache(raw, blocks, [], 0)
+  return finalizeStreamingCache(raw, blocks, [], 0, preserveFilenames, preserveKey)
 }

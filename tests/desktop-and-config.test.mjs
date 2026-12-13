@@ -179,4 +179,12 @@ test('桌面端静态资源清单存在且 electron/preload.cjs 合法', () => {
 
   const pkg = JSON.parse(fsSync.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.build?.mac?.extendInfo?.CFBundleName, undefined)
+
+  const preloadSrc = fsSync.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8')
+  const mainSrc = fsSync.readFileSync(path.join(root, 'electron', 'main.mjs'), 'utf8')
+  assert.match(preloadSrc, /openExport:\s*payload\s*=>\s*ipcRenderer\.invoke\('polaris:open-export'/)
+  assert.match(preloadSrc, /openPath:\s*filePath\s*=>\s*ipcRenderer\.invoke\('polaris:open-path'/)
+  assert.match(mainSrc, /ipcMain\.handle\('polaris:open-export'/)
+  assert.match(mainSrc, /ipcMain\.handle\('polaris:open-path'/)
+  assert.match(mainSrc, /shell\.openPath\(targetPath\)/)
 })

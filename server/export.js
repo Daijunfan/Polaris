@@ -345,6 +345,8 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
     let mentorsJob = null
     let chatJob = null
     let count = null
+    let previewNames = []
+    const collectPreviewNames = rows => [...new Set((rows || []).map(r => r?.name || r?.mentor_name || r?.student_name).filter(Boolean))].slice(0, 12)
 
     if (kind === 'preset') {
       const preset = input.preset || (input.scope === 'library' ? 'library' : 'five_star')
@@ -352,6 +354,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         const rows = wsSnapshot?.comparison || []
         if (!rows.length) throw new Error('当前对比名单为空，请先选择要对比的导师')
         count = rows.length
+        previewNames = collectPreviewNames(rows)
         doc = buildComparisonDocument({
           rows,
           insights: insightState,
@@ -425,6 +428,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         if (preserveQueryColumns) {
           if (!refRows.length) throw new Error('查询结果为空，无法导出')
           count = refRows.length
+          previewNames = collectPreviewNames(refRows)
           const refArtifact = stripPrivateNoteColumnsFromArtifact({
             id: input.from,
             type: 'table',
@@ -503,6 +507,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       }
       if (!rows.length) throw new Error('当前没有可导出的对比导师，请先选择至少 1 位导师')
       count = rows.length
+      previewNames = collectPreviewNames(rows)
       doc = buildComparisonDocument({
         rows,
         insights: insightState,
@@ -526,6 +531,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       const savedItem = includeNotes ? (workspaceItems.find(item => item.key === insight.key) || null) : null
       const match = profile ? matchScore(insight, profile) : null
       count = 1
+      previewNames = collectPreviewNames([insight])
       doc = buildDossierDocument({
         insight,
         detail,
@@ -554,6 +560,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
       if (!artifacts.length) throw new Error('没有可导出的推荐或分析结果')
       const finalArtifacts = artifacts.map(item => stripPrivateNoteColumnsFromArtifact(item, includeNotes))
       count = finalArtifacts.reduce((sum, item) => sum + (item?.rows?.length || 0), 0)
+      previewNames = collectPreviewNames(finalArtifacts.flatMap(item => item?.rows || []))
       doc = buildArtifactDocument({
         artifacts: finalArtifacts,
         title: customTitle || undefined,
@@ -607,11 +614,15 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
         ? await exportChatPayload(chatJob, format, exportOpts)
         : await exportDocument(doc, format, { ...exportOpts, _alreadyNormalized: true })
     signal?.throwIfAborted()
+    if (!previewNames.length && mentorsJob?.rows?.length) {
+      previewNames = collectPreviewNames(mentorsJob.rows)
+    }
     return {
       ...exported,
       count,
       kind,
       title: mentorsJob ? mentorsJob.title : chatJob ? (chatJob.title || '北极星对话记录') : doc.title,
+      ...(previewNames.length ? { previewNames } : {}),
     }
   }
 
@@ -630,6 +641,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
     return {
       message: `已生成「${saved.name}」可供下载。`,
       file: saved,
+      ...(resolved.previewNames?.length ? { items: resolved.previewNames } : {}),
       sources: [],
     }
   }

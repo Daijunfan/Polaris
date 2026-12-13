@@ -1,6 +1,6 @@
 import {APP_NAME} from '../../lib/brand.js'
-import React, { memo, useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Copy, Database, LoaderCircle, AlertCircle, CircleStop, Download, RefreshCw } from 'lucide-react'
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronDown, Copy, Database, LoaderCircle, AlertCircle, CircleStop, Download, RefreshCw, ExternalLink, FileText, FileSpreadsheet, FileCode } from 'lucide-react'
 import Artifact from './Charts.jsx'
 import Markdown from './Markdown.jsx'
 import { tokenNumber,downloadFile } from '../api.js'
@@ -24,9 +24,25 @@ function ToolTrace({ tools, running }) {
   </div></details>
 }
 
+const INLINE_PREVIEW_FORMATS = new Set(['pdf', 'html', 'txt', 'md', 'csv'])
+
+function fileFormatOf(file) {
+  const explicit = String(file?.format || '').toLowerCase().trim()
+  if (explicit) return explicit
+  const ext = String(file?.name || '').match(/\.([a-z0-9]+)$/i)?.[1]
+  return ext ? ext.toLowerCase() : ''
+}
+
+function fileIconFor(fmt) {
+  if (fmt === 'xlsx' || fmt === 'xls' || fmt === 'csv') return FileSpreadsheet
+  if (fmt === 'html' || fmt === 'md') return FileCode
+  return FileText
+}
+
 export default memo(function Message({ message, chatId, chatTitle, onSources,isFollowing,onRetry,onFollowUp,mentorTotal }) {
   const toast = useToast()
-  const [copyState, setCopyState] = useState('idle'),[fileError,setFileError]=useState(''),[downloadingFile,setDownloadingFile]=useState('')
+  const [copyState, setCopyState] = useState('idle'),[fileError,setFileError]=useState(''),[busyFile,setBusyFile]=useState(null)
+  const preserveFilenames = useMemo(() => (message.files?.length ? message.files.map(file => file?.name).filter(Boolean) : undefined), [message.files])
   const copyTimer = useRef(null)
   useEffect(() => () => clearTimeout(copyTimer.current), [])
   if (message.role === 'user') return <div className="message user-message"><div className="user-bubble">{message.content}</div></div>
@@ -35,6 +51,62 @@ export default memo(function Message({ message, chatId, chatTitle, onSources,isF
   const artifactSources=new Set((message.artifacts||[]).flatMap(artifact=>(artifact.sources||[]).map(source=>source.id)))
   const additionalSources=(message.sources||[]).filter(source=>!artifactSources.has(source.id)&&(!message.files?.length||message.content?.includes('['+source.id+']')))
   const phase=message.progress?.includes('修正')?'修正中':message.progress?.includes('核对')?'核对中':message.progress?.includes('压缩')?'整理上下文':message.tools?.some(tool=>tool.status==='running')?'查阅资料':'生成中'
+  async function downloadExportFile(file, fileKey) {
+    if (busyFile) return
+    const fileName = file.name || '导师对比报告'
+    setBusyFile({ key: fileKey, mode: 'download' })
+    setFileError('')
+    try {
+      const targetUrl = file.url || ('/api/workbench/reports/' + encodeURIComponent(file.id))
+      const response = await fetch(targetUrl)
+      if (!response.ok) {
+        const errData = await response.json().catch(() => null)
+        throw new Error(errData?.error || '报告暂时无法下载，请重试')
+      }
+      const blob = await response.blob()
+      downloadFile(fileName, blob, response.headers.get('content-type') || blob.type)
+      if (!isElectronDesktop()) toast.success(`已导出 ${fileName}`)
+    } catch (error) {
+      const msg = error?.message || '报告暂时无法下载，请重试'
+      setFileError(msg)
+      toast.error(msg)
+    } finally {
+      setBusyFile(null)
+    }
+  }
+  async function openExportFile(file, fileKey) {
+    if (busyFile) return
+    const fileName = file.name || '导师对比报告'
+    const fmt = fileFormatOf(file)
+    const targetUrl = file.url || ('/api/workbench/reports/' + encodeURIComponent(file.id))
+    const desktop = typeof window !== 'undefined' ? window.polarisDesktop : null
+    if (desktop?.openExport) {
+      setBusyFile({ key: fileKey, mode: 'open' })
+      setFileError('')
+      try {
+        const result = await desktop.openExport({ url: targetUrl, filename: fileName })
+        if (!result?.ok) throw new Error(result?.error || '文件暂时无法打开，请重试')
+        toast.success(`已打开 ${fileName}`, { desktopSavedPath: result.filePath || '' })
+      } catch (error) {
+        const msg = error?.message || '文件暂时无法打开，请重试'
+        setFileError(msg)
+        toast.error(msg)
+      } finally {
+        setBusyFile(null)
+      }
+      return
+    }
+    if (INLINE_PREVIEW_FORMATS.has(fmt)) {
+      const inlineUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}inline=1`
+      const win = window.open(inlineUrl, '_blank', 'noopener,noreferrer')
+      if (!win) {
+        toast.info('浏览器拦截了新标签页，可点击右侧“下载”保存后查看')
+      }
+      return
+    }
+    toast.info(`浏览器暂不支持直接预览 ${(fmt || '该').toUpperCase()} 文件，已为你下载 ${fileName}`)
+    await downloadExportFile(file, fileKey)
+  }
   async function copy() {
     clearTimeout(copyTimer.current)
     try { await navigator.clipboard.writeText(messageMarkdown(message)); setCopyState('copied'); toast.success('已复制回答内容'); copyTimer.current = setTimeout(() => setCopyState('idle'), 1800) }
@@ -46,8 +118,8 @@ export default memo(function Message({ message, chatId, chatTitle, onSources,isF
       <Funnel activity={message.activity} total={mentorTotal} running={running}/>
       {rankings.length>0&&<Rankings artifacts={rankings} chatId={chatId} messageId={message.id} onSources={onSources}/>}
       {message.artifacts?.filter(artifact=>!mentorRanking(artifact)).map(artifact => <Artifact key={artifact.id} artifact={artifact} chatId={chatId} messageId={message.id} onSources={onSources}/>)}
-      {message.content && <div className={`markdown-wrap${running ? ' is-streaming' : ''}`}><Markdown content={message.content} onSources={onSources} streaming={running}/></div>}
-      {message.files?.length>0&&<div className="answer-files">{message.files.map((file,i)=>{const fileKey=String(file.id||i);const fileBusy=downloadingFile===fileKey;const fileName=file.name||'导师对比报告';return <button key={fileKey} disabled={Boolean(downloadingFile)} onClick={async()=>{if(downloadingFile)return;setDownloadingFile(fileKey);setFileError('');try{const targetUrl=file.url||('/api/workbench/reports/'+encodeURIComponent(file.id));const response=await fetch(targetUrl);if(!response.ok){const errData=await response.json().catch(()=>null);throw new Error(errData?.error||'报告暂时无法下载，请重试')}const blob=await response.blob();downloadFile(fileName,blob,response.headers.get('content-type')||blob.type);if(!isElectronDesktop())toast.success(`已导出 ${fileName}`)}catch(error){const msg=error?.message||'报告暂时无法下载，请重试';setFileError(msg);toast.error(msg)}finally{setDownloadingFile('')}}}><span className="answer-file-icon">{fileBusy?<LoaderCircle size={19} className="spin"/>:<Download size={19}/>}</span><span><strong>{fileName}</strong><small>{fileBusy?'正在下载…':[file.depth,String(file.format||'文件').toUpperCase(),Number.isFinite(file.count)?`${file.count}位导师`:null].filter(Boolean).join(' · ')}</small></span>{fileBusy?<LoaderCircle size={15} className="spin"/>:<Download size={15}/>}</button>})}</div>}
+      {message.content && <div className={`markdown-wrap${running ? ' is-streaming' : ''}`}><Markdown content={message.content} onSources={onSources} streaming={running} preserveFilenames={preserveFilenames}/></div>}
+      {message.files?.length>0&&<div className="answer-files">{message.files.map((file,i)=>{const fileKey=String(file.id||i);const isBusy=busyFile?.key===fileKey;const busyMode=isBusy?busyFile.mode:'';const fileName=file.name||'导师对比报告';const fmt=fileFormatOf(file);const FileIcon=fileIconFor(fmt);const formatTag=fmt?fmt.toUpperCase():'文件';return <div key={fileKey} className={`answer-file-card is-${fmt||'file'}${isBusy?' is-busy':''}`} title="双击直接打开文件" data-testid="answer-file-card" onDoubleClick={()=>openExportFile(file,fileKey)}><div className="answer-file-main"><span className="answer-file-icon" aria-hidden="true">{isBusy?<LoaderCircle size={19} className="spin"/>:<FileIcon size={19}/>}</span><span className="answer-file-meta"><strong>{fileName}</strong><small>{busyMode==='open'?'正在打开…':busyMode==='download'?'正在下载…':[file.depth,formatTag,Number.isFinite(file.count)?`${file.count}位导师`:null,'双击打开'].filter(Boolean).join(' · ')}</small></span></div><div className="answer-file-actions" onClick={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}><button type="button" className="answer-file-action is-primary" disabled={Boolean(busyFile)} aria-label={`打开 ${fileName}`} title="直接打开" onClick={()=>openExportFile(file,fileKey)}>{busyMode==='open'?<LoaderCircle size={14} className="spin"/>:<ExternalLink size={14}/>}<span>打开</span></button><button type="button" className="answer-file-action" disabled={Boolean(busyFile)} aria-label={`下载 ${fileName}`} title="下载保存到本地" onClick={()=>downloadExportFile(file,fileKey)}>{busyMode==='download'?<LoaderCircle size={14} className="spin"/>:<Download size={14}/>}<span>下载</span></button></div></div>})}</div>}
       {fileError&&<p className="copy-feedback" role="status">{fileError}</p>}
       {running && !message.content && !message.artifacts?.some(a => a.streaming) && (!message.activity?.length ? <div className="thinking-dots" aria-label="生成中"><span/><span/><span/></div> : <div className="streaming-shimmer" role="status" aria-label="正在生成回答"><span className="streaming-shimmer-label">{(message.progress?.includes('输出') || message.progress === '生成回答') ? '正在组织文字结论…' : '正在检索并整理依据…'}</span><div className="streaming-shimmer-lines" aria-hidden="true"><span/><span/><span/></div></div>)}
       {message.error && <div className={`message-error ${message.status === 'canceled' ? 'canceled' : ''}`}>{message.status === 'canceled' ? <CircleStop size={15}/> : <AlertCircle size={15}/>}<span>{message.error}</span>{onRetry&&<button className="retry-answer" onClick={onRetry}>重试</button>}</div>}

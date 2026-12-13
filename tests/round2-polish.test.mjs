@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { publicMessage, publicMessages, publicText } from '../lib/presentation.js'
+import { publicMessage, publicMessages, publicText, publicTool } from '../lib/presentation.js'
 import { loadData } from '../lib/data.js'
 import { splitMarkdownBlocks, updateIncrementalGfmTable, updateStreamingMarkdownBlocks } from '../src/utils/markdown-tables.js'
-import { createAnswerStream } from '../server/delivery.js'
+import { createAnswerStream, deliveryMessages } from '../server/delivery.js'
 import { distributeColumnWidths, splitWideTable } from '../lib/export/table-layout.js'
 import { renderPdf } from '../lib/export/pdf.js'
 import { createExportService, buildWorkspaceReportExportPayload } from '../server/export.js'
@@ -1501,4 +1501,100 @@ test('Round 7: 流式链接零闪现无卡顿、混合竖线与单列表格跨�
   const pubMs = performance.now() - tPub
   assert.ok(cleanedFull.includes('导师400'))
   assert.ok(pubMs < 40, `200KB 长 CJK 完整 publicText 线性扫描应 <40ms，实际 ${pubMs.toFixed(1)}ms`)
+})
+
+test('导出文件名保留、deliveryMessages 导出上下文透传与 ?inline=1 内联预览回归测试', async () => {
+  // 1) replaceFilenamesLinear stops at Chinese quotes 「」 and preserves generated export filenames
+  assert.equal(
+    publicText('已生成「internal_dump.xlsx」，可供参考。'),
+    '已生成「资料来源」，可供参考。',
+    '未授权内部文件名不得吞掉前面的「已生成「」前缀',
+  )
+  assert.equal(
+    publicText('已为你生成「网安学院导师推荐名单.xlsx」和网安学院导师推荐名单.pdf，原文见 导师评价.md:L90。', {
+      preserveFilenames: ['网安学院导师推荐名单.xlsx', '网安学院导师推荐名单.pdf'],
+    }),
+    '已为你生成「网安学院导师推荐名单.xlsx」和网安学院导师推荐名单.pdf，原文见 导师评价。',
+  )
+
+  // 2) publicMessage & publicTool automatically preserve generated assistant.files filenames
+  const msg = publicMessage({
+    id: 'm-exp',
+    role: 'assistant',
+    status: 'complete',
+    content: '已为你生成「网安学院导师推荐名单.pdf」，双击下方卡片即可直接打开。',
+    tools: [{ id: 't1', name: 'export_file', status: 'complete', summary: '已生成「网安学院导师推荐名单.pdf」可供下载。' }],
+    files: [{ id: 'f1', name: '网安学院导师推荐名单.pdf', format: 'pdf', count: 5, url: '/api/exports/f1' }],
+    artifacts: [],
+    sources: [],
+  }, { question: '导出一个PDF给我。' })
+  assert.match(msg.content, /网安学院导师推荐名单\.pdf/)
+  assert.doesNotMatch(msg.content, /资料来源」/)
+  assert.match(msg.tools[0].summary, /网安学院导师推荐名单\.pdf/)
+  assert.match(publicTool({ id: 't2', name: 'export_file', status: 'complete', summary: '已生成「测试.xlsx」' }, { preserveFilenames: ['测试.xlsx'] }).summary, /测试\.xlsx/)
+
+  // 3) deliveryMessages includes export_file in operation_results AND generated_files, keeping approved_plan
+  const msgs = deliveryMessages(
+    { messages: [{ role: 'user', content: '导出一个PDF给我。' }], latestUserText: '导出一个PDF给我。' },
+    {
+      artifacts: [],
+      tools: [{ name: 'export_file', args: { format: 'pdf', from: 't3' }, status: 'complete', summary: '已生成「网安学院导师推荐名单.pdf」可供下载。', result: { items: ['付俊松', '刘建毅'] } }],
+      files: [{ id: 'f1', name: '网安学院导师推荐名单.pdf', format: 'pdf', count: 5, kind: 'mentors', title: '网安学院导师推荐名单', url: '/api/exports/f1' }],
+    },
+    '已生成「网安学院导师推荐名单.pdf」，包含 5 位推荐导师。',
+    [],
+    [],
+  )
+  assert.match(msgs[0].content, /generated_files/)
+  assert.match(msgs[0].content, /严禁声称无法生成|严禁声称/)
+  const userPayload = JSON.parse(msgs[1].content)
+  assert.equal(userPayload.generated_files.length, 1)
+  assert.equal(userPayload.generated_files[0].name, '网安学院导师推荐名单.pdf')
+  assert.deepEqual(userPayload.generated_files[0].items_preview, ['付俊松', '刘建毅'])
+  assert.equal(userPayload.operation_results[0].action, 'export_file')
+  assert.match(userPayload.approved_plan, /网安学院导师推荐名单\.pdf/)
+
+  // 4) createAnswerStream monotonically preserves exported filename across char-by-char chunks
+  const frames = []
+  const stream = createAnswerStream(
+    (_delta, full) => frames.push(full),
+    '',
+    [],
+    '导出一个PDF给我。',
+    { preserveFilenames: ['网安学院导师推荐名单.pdf'] },
+  )
+  const expected = '已为你生成「网安学院导师推荐名单.pdf」（共 5 位导师），双击下方卡片即可直接打开。'
+  for (const ch of expected) stream.write(ch)
+  stream.finish()
+  assert.equal(frames.at(-1), expected)
+  for (let i = 1; i < frames.length; i += 1) {
+    assert.ok(frames[i].startsWith(frames[i - 1]), `流式输出必须单调递增：${frames[i - 1]} -> ${frames[i]}`)
+  }
+
+  // 5) GET /api/exports/:id?inline=1 serves inline disposition (and text/plain for .md)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'polaris-inline-export-'))
+  try {
+    const srv = await startServer({ store: createStore(dir), port: 0, registerSignals: false })
+    try {
+      const base = srv.address
+      const mdRes = await fetch(`${base}/api/tools/export_file`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'md', kind: 'mentors', mentors: [{ name: '付俊松' }], name: '网安导师' }),
+      })
+      assert.equal(mdRes.status, 200)
+      const { file } = await mdRes.json()
+      const dlRes = await fetch(`${base}${file.url}`)
+      assert.match(dlRes.headers.get('content-disposition') || '', /^attachment;/i)
+      const inlineRes = await fetch(`${base}${file.url}?inline=1`)
+      assert.equal(inlineRes.status, 200)
+      assert.match(inlineRes.headers.get('content-disposition') || '', /^inline;/i)
+      assert.match(inlineRes.headers.get('content-type') || '', /^text\/plain/i)
+      assert.match(await inlineRes.text(), /付俊松/)
+    } finally {
+      await srv.close()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
