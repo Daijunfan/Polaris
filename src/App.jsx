@@ -1,8 +1,8 @@
 import { APP_NAME } from '../lib/brand.js'
 import { sanitizeFilename } from '../lib/formatting.js'
-import React, { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { Bookmark, ChevronDown, Database, FileText, LoaderCircle, Lock, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Search, SlidersHorizontal } from 'lucide-react'
-import { api, downloadFile, modelLabel, observeChat, streamChat } from './api.js'
+import React, { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Bookmark, Check, ChevronDown, Database, FileText, LoaderCircle, Lock, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, SlidersHorizontal } from 'lucide-react'
+import { api, downloadFile, editChatMessage, modelLabel, observeChat, streamChat } from './api.js'
 import { Sidebar, Welcome, Composer } from './components/WorkspaceViews.jsx'
 import { MessageListSkeleton, QuickSearchSkeleton, WorkbenchSkeleton } from './components/Skeleton.jsx'
 import ExportMenu from './components/ExportMenu.jsx'
@@ -18,10 +18,12 @@ import './components/polaris.css'
 import './components/pages.css'
 import './components/mobile.css'
 import './components/theme-dark.css'
+import './components/design-system.css'
 import {useWorkspace} from './workspace.jsx'
 import {useToast} from './toast.jsx'
-import { isElectronDesktop } from './utils/keyboard.js'
+import { isElectronDesktop, isMacPlatform } from './utils/keyboard.js'
 import { nextStreamPrefix } from './utils/stream-prefix.js'
+import { QUICK_COLLEGES } from './utils/composer-tools.js'
 import { useScrollFollow } from './hooks/useScrollFollow.js'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts.js'
 
@@ -95,7 +97,7 @@ function cachedChunk(loader){
     let Lazy=null
     const getLazy=()=>(Lazy??=lazy(()=>load().then(m=>({default:m[name]}),err=>{Lazy=null;throw err})))
     return function SplitComponent(props){
-      if(mod){const Comp=mod[name];return <Comp {...props}/>}
+      if(!Lazy&&mod){const Comp=mod[name];return <Comp {...props}/>}
       const Comp=getLazy()
       return <Comp {...props}/>
     }
@@ -146,34 +148,90 @@ export default function App() {
     }
   }, [])
   const [data, setData] = useState(null), [config, setConfig] = useState(null), [chats, setChats] = useState([]), [chat, setChat] = useState(null), [usage, setUsage] = useState(null), [vaultStatus, setVaultStatus] = useState(null)
+  const readDraft = key => { try { return localStorage.getItem(key) || '' } catch { return sessionStorage.getItem(key) || '' } }
+  const writeDraft = (key, val) => {
+    try { if (val) localStorage.setItem(key, val); else localStorage.removeItem(key) } catch { try { if (val) sessionStorage.setItem(key, val); else sessionStorage.removeItem(key) } catch {} }
+  }
   const draftId = useRef(sessionStorage.getItem('mentor-active-chat') || 'new')
   const draftVersion = useRef(0)
-  const [text, setText] = useState(()=>sessionStorage.getItem(`mentor-draft-${draftId.current}`)||''), [busy, setBusy] = useState(false), [stopping, setStopping] = useState(false), [modal, setModal] = useState(null), [sourceId, setSourceId] = useState(null), [sidebar, setSidebar] = useState(false), [error, setError] = useState('')
+  const [text, setText] = useState(()=>readDraft(`mentor-draft-${draftId.current}`)), [busy, setBusy] = useState(false), [stopping, setStopping] = useState(false), [modal, setModal] = useState(null), [sourceId, setSourceId] = useState(null), [sourceContext, setSourceContext] = useState(null), [sidebar, setSidebar] = useState(false), [error, setError] = useState('')
   const [modelLoading, setModelLoading] = useState(false)
+  const [reasoningBusy, setReasoningBusy] = useState(false)
+  const [reasoningMenuOpen, setReasoningMenuOpen] = useState(false)
+  const reasoningMenuRef = useRef(null)
+  const [scopedCollege, setScopedCollege] = useState('')
+  const [updateState, setUpdateState] = useState(null)
+  const updateAvailableRef = useRef(false)
+  updateAvailableRef.current = Boolean(updateState?.available)
   const [sidebarCollapsed,setSidebarCollapsed] = useState(()=>{try{return localStorage.getItem('mentor-sidebar-collapsed')==='true'}catch{return false}})
   const sidebarToggle = useRef(), mobileToggle = useRef(), deltaFrame = useRef(null), pendingDelta = useRef(null)
   const lastDeltaTimeRef = useRef(0), charBudgetRef = useRef(0), pendingDoneRef = useRef(null)
+  const reducedMotionRef = useRef(typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches))
   const [loadingChat, setLoadingChat] = useState(false)
+  const loadingChatRef = useRef(false)
+  const busyRef = useRef(false)
+  const [queuesByChat, setQueuesByChat] = useState({})
+  const queuesByChatRef = useRef({})
+  const lastRunOutcomeRef = useRef(null)
+  const steerNextRef = useRef(null)
   const [renameTarget, setRenameTarget] = useState(null)
   const modalRef = useRef(modal)
   modalRef.current = modal
+  const setBusyState = useCallback(val => { busyRef.current = val; setBusy(val) }, [])
+  const setLoadingChatState = useCallback(val => { loadingChatRef.current = val; setLoadingChat(val) }, [])
+  const updateQueues = useCallback(updater => {
+    const next = updater(queuesByChatRef.current)
+    queuesByChatRef.current = next
+    setQueuesByChat(next)
+  }, [])
   const textarea = useRef(), sending = useRef(false), assistantId = useRef(null), observer = useRef(), view = useRef(0), cancelPending = useRef(false)
   const streamAbortRef = useRef(null), runStartedRef = useRef(false), activeChatIdRef = useRef(null)
   const streamContentRef = useRef(''), pendingSubmissionRef = useRef(null)
   const scrollFollow = useScrollFollow({ chatId: chat?.id, messages: chat?.messages, busy })
   const closeModal = useCallback(() => setModal(null), [])
   const closeSidebar=useCallback(()=>{setSidebar(open=>{if(open)queueMicrotask(()=>mobileToggle.current?.focus({preventScroll:true}));return false})},[])
-  const showSettings=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('settings')},[closeSidebar]),showTrash=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('trash')},[closeSidebar]),showUsage=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('usage')},[closeSidebar]),showShortcuts=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('shortcuts')},[closeSidebar])
+  const showSettings=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal(updateAvailableRef.current?'updates':'settings')},[closeSidebar]),showTrash=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('trash')},[closeSidebar]),showUsage=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('usage')},[closeSidebar]),showShortcuts=useCallback(()=>{loadDialogs().catch(()=>{});closeSidebar();setModal('shortcuts')},[closeSidebar])
   const showRename=useCallback(item=>{loadDialogs().catch(()=>{});setRenameTarget(item);setModal('rename')},[])
   const collapseSidebar=useCallback(()=>{setSidebarCollapsed(true);sidebarToggle.current?.focus({preventScroll:true})},[])
-  useEffect(()=>{try{localStorage.setItem('mentor-sidebar-collapsed',String(sidebarCollapsed))}catch{}},[sidebarCollapsed])
-  function editText(value) {
+  useEffect(()=>{
+    try{localStorage.setItem('mentor-sidebar-collapsed',String(sidebarCollapsed))}catch{}
+    document.documentElement.dataset.sidebarCollapsed = String(sidebarCollapsed)
+  },[sidebarCollapsed])
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const sync = () => { reducedMotionRef.current = media.matches }
+    sync()
+    media.addEventListener?.('change', sync)
+    return () => media.removeEventListener?.('change', sync)
+  }, [])
+  const editText = useCallback(value => {
     draftVersion.current += 1
     setText(value)
-    const key=`mentor-draft-${draftId.current}`
-    if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key)
-  }
-  function openDraft(id) { draftVersion.current += 1; draftId.current=id; setText(sessionStorage.getItem(`mentor-draft-${id}`)||'') }
+    writeDraft(`mentor-draft-${draftId.current}`, value)
+  }, [])
+  function openDraft(id) { draftVersion.current += 1; draftId.current=id; setText(readDraft(`mentor-draft-${id}`)) }
+  const resetStreamState = useCallback(({ abort = true, clearAssistant = false } = {}) => {
+    cancelAnimationFrame(deltaFrame.current)
+    deltaFrame.current = null
+    pendingDelta.current = null
+    charBudgetRef.current = 0
+    lastDeltaTimeRef.current = 0
+    if (pendingDoneRef.current) {
+      clearTimeout(pendingDoneRef.current.timer)
+      pendingDoneRef.current.resolve?.()
+      pendingDoneRef.current = null
+    }
+    streamContentRef.current = ''
+    if (abort) {
+      observer.current?.abort()
+      streamAbortRef.current?.abort()
+      streamAbortRef.current = null
+    }
+    runStartedRef.current = false
+    cancelPending.current = false
+    if (clearAssistant) assistantId.current = null
+  }, [])
   const searchChats = useCallback(async query=>(await api(`/chats?q=${encodeURIComponent(query)}`)).chats,[])
   useEffect(() => {
     const syncFromLocation = () => {
@@ -198,7 +256,7 @@ export default function App() {
       workspace.setView(null)
     }
   }, [page])
-  useEffect(() => { initialize(); return () => {observer.current?.abort();streamAbortRef.current?.abort();cancelAnimationFrame(deltaFrame.current);if(pendingDoneRef.current){clearTimeout(pendingDoneRef.current.timer);pendingDoneRef.current.resolve?.();pendingDoneRef.current=null}} }, [])
+  useEffect(() => { initialize(); return () => { resetStreamState({ abort: true, clearAssistant: true }) } }, [resetStreamState])
   useEffect(() => {
     if (typeof window === 'undefined') return
     const prefetch = () => {
@@ -217,8 +275,17 @@ export default function App() {
   }, [])
   useEffect(() => {
     const desktop = typeof window !== 'undefined' ? window.polarisDesktop : null
-    if (!desktop) return
-    const offSettings = desktop.onOpenSettings?.(() => { closeSidebar(); setModal('settings') })
+    let cancelled = false
+    if (desktop?.getUpdateState) {
+      desktop.getUpdateState().then(s => { if (!cancelled && s) setUpdateState(s) }).catch(() => {})
+    } else {
+      api('/update/status').then(s => { if (!cancelled && s) setUpdateState(s) }).catch(() => {})
+    }
+    if (!desktop) return () => { cancelled = true }
+    const offSettings = desktop.onOpenSettings?.(() => { loadDialogs().catch(() => {}); closeSidebar(); setModal('settings') })
+    const offUpdates = desktop.onOpenUpdates?.(() => { loadDialogs().catch(() => {}); closeSidebar(); setModal('updates') })
+    const offUpdateStatus = desktop.onUpdateStatus?.(s => { if (s) setUpdateState(s) })
+    const offNewChat = desktop.onNewChat?.(() => { onNewChatRef.current?.() })
     const offDownload = desktop.onDownloadDone?.(payload => {
       if (!payload?.filename) return
       toast.success(`已保存 ${payload.filename}`, { desktopSavedPath: payload.savedPath || '' })
@@ -226,8 +293,43 @@ export default function App() {
     const offDownloadFailed = desktop.onDownloadFailed?.(payload => {
       toast.error(payload?.reason || `保存 ${payload?.filename || '文件'} 失败，请重试`)
     })
-    return () => { offSettings?.(); offDownload?.(); offDownloadFailed?.() }
+    return () => { cancelled = true; offSettings?.(); offUpdates?.(); offUpdateStatus?.(); offNewChat?.(); offDownload?.(); offDownloadFailed?.() }
   }, [closeSidebar, toast])
+  const handleCheckUpdate = useCallback(async () => {
+    const desktop = typeof window !== 'undefined' ? window.polarisDesktop : null
+    try {
+      const next = desktop?.checkUpdate
+        ? await desktop.checkUpdate()
+        : await api('/update/check', { method: 'POST' })
+      if (next) setUpdateState(next)
+      if (next?.available) toast.info(`发现新版本 v${next.latestVersion}，可一键更新`)
+      else if (next?.status === 'up-to-date') toast.success('当前已是最新版本')
+    } catch (e) {
+      toast.error(e?.message || '检查更新失败')
+    }
+  }, [toast])
+  const handleApplyUpdate = useCallback(async () => {
+    const desktop = typeof window !== 'undefined' ? window.polarisDesktop : null
+    try {
+      const next = desktop?.applyUpdate
+        ? await desktop.applyUpdate()
+        : await api('/update/apply', { method: 'POST' })
+      if (next) setUpdateState(next)
+    } catch (e) {
+      toast.error(e?.message || '更新失败，请前往发布页手动下载')
+    }
+  }, [toast])
+  const handleUpdatePrefs = useCallback(async prefs => {
+    const desktop = typeof window !== 'undefined' ? window.polarisDesktop : null
+    try {
+      const next = desktop?.setUpdatePrefs
+        ? await desktop.setUpdatePrefs(prefs)
+        : await api('/update/prefs', { method: 'PUT', body: prefs })
+      if (next) setUpdateState(next)
+    } catch (e) {
+      toast.error(e?.message || '保存更新设置失败')
+    }
+  }, [toast])
   async function initialize({ restoreChat = true } = {}) {
     try {
       const [d, c, history, u, vs] = await Promise.all([
@@ -243,6 +345,7 @@ export default function App() {
         const saved = sessionStorage.getItem('mentor-active-chat')
         const ongoing = saved === 'new' ? null : history.chats.find(item => item.id === saved) || history.chats.find(item=>item.running)
         if (ongoing) { loadMessage().catch(() => {}); await selectChat(ongoing.id) }
+        else if (pageRef.current === 'agent') { requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true })) }
       }
     } catch (e) { setError(`无法连接本机后端：${e.message}`) }
   }
@@ -262,7 +365,7 @@ export default function App() {
   useEffect(() => {
     if (textarea.current) { textarea.current.style.height = 'auto'; textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 180)}px` }
   }, [text,Boolean(chat?.messages.length)])
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+  const isMac = isMacPlatform()
   useGlobalShortcuts({
     getModal: () => modalRef.current,
     onOpenQuickSearch: () => {
@@ -273,6 +376,17 @@ export default function App() {
       window.dispatchEvent(new Event('polaris:close-all-dialogs'))
       navigate('mentors')
       setMentorsFocus(c => c + 1)
+    },
+    onNewChat: () => {
+      onNewChatRef.current?.()
+    },
+    onToggleSidebar: () => {
+      setSidebarCollapsed(value => !value)
+    },
+    onOpenSettings: () => {
+      loadDialogs().catch(() => {})
+      setSidebar(false)
+      setModal(current => (current === 'settings' ? null : 'settings'))
     },
     onToggleShortcuts: () => {
       loadDialogs().catch(() => {})
@@ -288,62 +402,85 @@ export default function App() {
         textarea.current?.focus()
       }
     },
-    onEscape: () => {
-      setSidebar(open => {
-        if (open) queueMicrotask(() => mobileToggle.current?.focus({ preventScroll: true }))
-        return false
-      })
+    onEscape: ({ openDialog } = {}) => {
+      if (sidebar) {
+        setSidebar(false)
+        queueMicrotask(() => mobileToggle.current?.focus({ preventScroll: true }))
+        return
+      }
+      if (!openDialog && !polaris.dossier && busyRef.current) {
+        stopRef.current?.()
+      }
     },
   })
-  const sources = useCallback(id => { loadDialogs().catch(() => {}); setSourceId(id || null); setModal('sources') }, [])
+  const sources = useCallback((id, ctx = null) => { loadDialogs().catch(() => {}); setSourceId(id || null); setSourceContext(ctx || null); setModal('sources') }, [])
   const { isFollowing } = scrollFollow
   function restoreUnacknowledgedSubmission() {
     const pending = pendingSubmissionRef.current
     if (!pending) return
     pendingSubmissionRef.current = null
     if (pending.acknowledged) return
-    if (!sessionStorage.getItem(pending.draftKey)) {
-      sessionStorage.setItem(pending.draftKey, pending.question)
+    if (!readDraft(pending.draftKey)) {
+      writeDraft(pending.draftKey, pending.question)
     }
   }
   const selectChat=useCallback(async(id)=>{
     restoreUnacknowledgedSubmission()
     loadMessage().catch(() => {})
     const token = ++view.current
-    cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; charBudgetRef.current = 0; lastDeltaTimeRef.current = 0; if (pendingDoneRef.current) { clearTimeout(pendingDoneRef.current.timer); pendingDoneRef.current.resolve?.(); pendingDoneRef.current = null }; streamContentRef.current = ''
-    observer.current?.abort(); streamAbortRef.current?.abort(); streamAbortRef.current = null; runStartedRef.current = false; cancelPending.current = false; activeChatIdRef.current = id; sending.current = true; setBusy(false);setStopping(false);setLoadingChat(true)
+    resetStreamState({ abort: true })
+    activeChatIdRef.current = id; sending.current = true; setBusyState(false);setStopping(false);setLoadingChatState(true)
+    openDraft(id)
     try {
       const c = await api(`/chats/${id}`)
       if (token !== view.current) return
-      setLoadingChat(false);setChat(c);openDraft(id); setSidebar(false); setError(''); scrollFollow.resetFollow()
+      setLoadingChatState(false);setChat(c); setSidebar(false); setError(''); scrollFollow.resetFollow()
       sessionStorage.setItem('mentor-active-chat', id)
-      if (c.running) { runStartedRef.current = true; setBusy(true); try { await watchRun(id, token) } finally { await finishRun(token) } }
+      if (c.running) { lastRunOutcomeRef.current = null; runStartedRef.current = true; setBusyState(true); try { await watchRun(id, token) } finally { await finishRun(token) } }
       else sending.current = false
     }
-    catch (e) { if (token === view.current) { setLoadingChat(false);setError(e.message); sending.current = false; setBusy(false); setStopping(false) } }
-  },[])
-  const newChat=useCallback(()=>{ restoreUnacknowledgedSubmission(); view.current++; cancelAnimationFrame(deltaFrame.current); deltaFrame.current = null; pendingDelta.current = null; charBudgetRef.current = 0; lastDeltaTimeRef.current = 0; if (pendingDoneRef.current) { clearTimeout(pendingDoneRef.current.timer); pendingDoneRef.current.resolve?.(); pendingDoneRef.current = null }; streamContentRef.current = ''; observer.current?.abort(); streamAbortRef.current?.abort(); streamAbortRef.current = null; runStartedRef.current = false; activeChatIdRef.current = null; sending.current = false; cancelPending.current = false; assistantId.current = null; setLoadingChat(false);setBusy(false); setStopping(false); sessionStorage.setItem('mentor-active-chat', 'new'); setChat(null);openDraft('new'); setSidebar(false); setError(''); scrollFollow.resetToTop(); textarea.current?.focus() },[scrollFollow.resetToTop])
+    catch (e) { if (token === view.current) { setLoadingChatState(false);setError(e.message); sending.current = false; setBusyState(false); setStopping(false) } }
+  },[resetStreamState, setBusyState, setLoadingChatState])
+  const newChat=useCallback(()=>{ restoreUnacknowledgedSubmission(); view.current++; resetStreamState({ abort: true, clearAssistant: true }); activeChatIdRef.current = null; sending.current = false; setLoadingChatState(false);setBusyState(false); setStopping(false); sessionStorage.setItem('mentor-active-chat', 'new'); setChat(null);openDraft('new'); setSidebar(false); setError(''); scrollFollow.resetToTop(); requestAnimationFrame(()=>requestAnimationFrame(()=>textarea.current?.focus({preventScroll:true}))) },[resetStreamState, scrollFollow.resetToTop, setBusyState, setLoadingChatState])
   const removeChat=useCallback(async(id)=>{
     try {
       await api(`/chats/${id}`, { method: 'DELETE' })
-      if (chat?.id === id) newChat()
+      writeDraft(`mentor-draft-${id}`, '')
+      updateQueues(prev => {
+        if (!prev[id]) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      if (steerNextRef.current?.chatId === id) steerNextRef.current = null
+      const wasActive = chat?.id === id
+      if (wasActive) newChat()
       toast.info('已移到回收站', {
         actionLabel: '撤销',
         durationMs: 6500,
-        onAction: () => restoreChat(id).catch(e => setError(e.message)),
+        onAction: () => restoreChat(id, { reopen: wasActive }).catch(e => setError(e.message)),
       })
       await refreshHistory()
     }
     catch (e) { setError(e.message) }
-  },[chat?.id, newChat, toast])
-  async function restoreChat(id) {
+  },[chat?.id, newChat, toast, updateQueues])
+  async function restoreChat(id, { reopen = false } = {}) {
     await api(`/chats/${id}/restore`,{method:'POST'});await refreshHistory();toast.success('对话已恢复')
+    if (reopen) { navigate('agent'); selectChat(id) }
   }
   async function renameChat(id,title) {
     const renamed=await api(`/chats/${id}`,{method:'PATCH',body:{title}})
     setChat(current=>current?.id===id?{...current,title:renamed.title}:current)
     await refreshHistory();setModal(null);toast.success('已重命名')
   }
+  const togglePinChat=useCallback(async(id,pinned)=>{
+    try {
+      const updated=await api(`/chats/${id}`,{method:'PATCH',body:{pinned}})
+      setChat(current=>current?.id===id?{...current,pinned:updated.pinned}:current)
+      await refreshHistory()
+      toast.success(updated.pinned?'已置顶对话':'已取消置顶')
+    } catch (e) { setError(e.message) }
+  },[toast])
   function updateAssistant(id, update) {
     setChat(c => c ? { ...c, messages: c.messages.map(m => m.id === id ? { ...m, ...update(m) } : m) } : c)
   }
@@ -353,7 +490,7 @@ export default function App() {
     const readResult = isFollowing() && !completed?.content && completed?.artifacts?.length
     if (readResult) scrollFollow.scrollIntent(-1)
     if (payload.chat) setChat(payload.chat)
-    else { updateAssistant(assistantId.current, () => payload.message); setChat(c => ({ ...c, usage: payload.usage })) }
+    else { updateAssistant(assistantId.current, () => payload.message); setChat(c => c ? ({ ...c, usage: payload.usage }) : c) }
     if (readResult) requestAnimationFrame(() => {
       if (token !== view.current) return
       scrollFollow.scrollToLastResult()
@@ -393,7 +530,7 @@ export default function App() {
       const charsPerSec=backlog<=180?105:backlog<=480?105+(backlog-180)*0.55:Math.max(320,backlog/1.4)
       charBudgetRef.current+=charsPerSec*dt/1000
       const stepBudget=Math.floor(charBudgetRef.current)
-      if(stepBudget<1&&backlog>0&&!document.hidden&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches){
+      if(stepBudget<1&&backlog>0&&!document.hidden&&!reducedMotionRef.current){
         deltaFrame.current=requestAnimationFrame(()=>flushDelta(false))
         return
       }
@@ -483,7 +620,7 @@ export default function App() {
       runStartedRef.current = true
       assistantId.current = payload.message.id
       if (payload.chat) { setChat(payload.chat); sessionStorage.setItem('mentor-active-chat', payload.chat.id) }
-      else setChat(c => ({ ...c, title: payload.title, messages: [...c.messages, payload.message] }))
+      else setChat(c => c ? ({ ...c, title: payload.title, messages: [...c.messages, payload.message] }) : c)
       refreshHistory().catch(() => {})
       if (cancelPending.current) {
         cancelPending.current = false
@@ -494,6 +631,21 @@ export default function App() {
     if(event==='workspace')workspace.refresh()
     if(event==='profile'&&payload)polaris.setProfile(payload)
     if(event==='file')updateAssistant(assistantId.current,m=>({files:[...(m.files||[]),payload]}))
+    if (event === 'steer' && payload) {
+      if (payload.resetContent) {
+        cancelAnimationFrame(deltaFrame.current)
+        deltaFrame.current = null
+        pendingDelta.current = null
+        charBudgetRef.current = 0
+        lastDeltaTimeRef.current = 0
+        streamContentRef.current = ''
+      }
+      updateAssistant(assistantId.current, m => ({
+        steers: payload.steers || m.steers,
+        ...(payload.activity ? { activity: payload.activity } : {}),
+        ...(payload.resetContent ? { content: '', artifacts: [], progress: '正在按实时引导调整回答…' } : {}),
+      }))
+    }
     if (event === 'progress') {
       const incoming = payload.content || ''
       const streamingActive = Boolean(pendingDelta.current && pendingDelta.current.token === token && pendingDelta.current.id === assistantId.current)
@@ -521,9 +673,10 @@ export default function App() {
       }
       return { artifacts: [...m.artifacts, payload] }
     })
-    if (event === 'context') setChat(c => ({ ...c, context: payload }))
-    if (event === 'usage') { if (payload.context) setChat(c => ({ ...c, context: payload.context })); updateAssistant(assistantId.current, () => ({ usage: payload.turn })); setUsage(payload.total) }
+    if (event === 'context') setChat(c => c ? ({ ...c, context: payload }) : c)
+    if (event === 'usage') { if (payload.context) setChat(c => c ? ({ ...c, context: payload.context }) : c); updateAssistant(assistantId.current, () => ({ usage: payload.turn })); setUsage(payload.total) }
     if (event === 'done') {
+      lastRunOutcomeRef.current = 'complete'
       const completed = payload.message || payload.chat?.messages.at(-1)
       const finalContent = completed?.content || ''
       const canSmoothDrain = Boolean(
@@ -532,7 +685,7 @@ export default function App() {
         pendingDelta.current.id === assistantId.current &&
         pendingDelta.current.shownLen < finalContent.length &&
         typeof document !== 'undefined' && !document.hidden &&
-        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        !reducedMotionRef.current
       )
       if (canSmoothDrain) {
         streamContentRef.current = finalContent
@@ -554,6 +707,7 @@ export default function App() {
       applyDone(payload, token)
     }
     if (event === 'error' && !payload.reconnect) {
+      lastRunOutcomeRef.current = payload.canceled ? 'canceled' : 'error'
       if (payload.chat) setChat(payload.chat)
       else updateAssistant(assistantId.current, m => ({ status: payload.canceled ? 'canceled' : 'error', error: payload.error, tools: m.tools.map(t => t.status === 'running' ? { ...t, status: 'canceled' } : t) }))
     }
@@ -564,18 +718,48 @@ export default function App() {
     await observeChat(id, (event, payload) => runEvent(event, payload, token), observer.current.signal)
   }
   async function finishRun(token) {
+    const finishedChatId = activeChatIdRef.current || (draftId.current !== 'new' ? draftId.current : null)
     if (pendingDoneRef.current?.token === token) {
       await pendingDoneRef.current.promise
     }
     if (pendingSubmissionRef.current?.token === token) pendingSubmissionRef.current = null
-    if (token === view.current) { sending.current = false; setBusy(false); setStopping(false); streamAbortRef.current = null; runStartedRef.current = false; cancelPending.current = false; activeChatIdRef.current = null }
+    if (token === view.current) { sending.current = false; setBusyState(false); setStopping(false); streamAbortRef.current = null; runStartedRef.current = false; cancelPending.current = false; activeChatIdRef.current = null }
     try { await refreshHistory() } catch { }
+    if (token === view.current && finishedChatId) {
+      const steer = steerNextRef.current
+      if (steer && (steer.chatId === finishedChatId || steer.chatId === 'pending-chat')) {
+        steerNextRef.current = null
+        setTimeout(() => { if (token === view.current && !sending.current) sendRef.current(steer.text, { fromQueue: true }) }, 0)
+        return
+      }
+      if (lastRunOutcomeRef.current === 'complete') {
+        const list = queuesByChatRef.current[finishedChatId] || []
+        if (list.length > 0) {
+          const [nextItem, ...rest] = list
+          updateQueues(prev => {
+            const next = { ...prev }
+            if (rest.length) next[finishedChatId] = rest
+            else delete next[finishedChatId]
+            return next
+          })
+          setTimeout(() => { if (token === view.current && !sending.current) sendRef.current(nextItem.text, { fromQueue: true }) }, 0)
+          return
+        }
+      }
+    }
     if (token === view.current && isFollowing() && [document.body,textarea.current].includes(document.activeElement)) textarea.current?.focus({ preventScroll: true })
   }
-  async function send(value) {
+  async function send(value, options = {}) {
     const fromComposer = value === undefined
-    const question = (value ?? text).trim()
-    if (!question || sending.current || !config) return
+    let question = (value ?? text).trim()
+    if (!question || !config || loadingChatRef.current) return
+    if (fromComposer && scopedCollege) {
+      const meta = QUICK_COLLEGES.find(c => c.value === scopedCollege)
+      const shortKey = meta?.short ? meta.short.replace(/学院$|院$/, '') : ''
+      if (!question.includes(scopedCollege) && (!shortKey || !question.includes(shortKey))) {
+        question = `【限定学院：${scopedCollege}】${question}`
+      }
+    }
     if (!config.configured) {
       if (!fromComposer) {
         polaris.dismissMentorAll()
@@ -585,6 +769,23 @@ export default function App() {
       setModal('settings')
       return
     }
+    if (sending.current) {
+      if (!busyRef.current) return
+      const targetKey = activeChatIdRef.current || chat?.id || 'pending-chat'
+      const item = { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text: question }
+      updateQueues(prev => ({ ...prev, [targetKey]: [...(prev[targetKey] || []), item] }))
+      if (fromComposer) {
+        editText('')
+        requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+      } else {
+        polaris.dismissMentorAll()
+        setModal(null)
+        window.dispatchEvent(new Event('polaris:close-all-dialogs'))
+        if (pageRef.current !== 'agent') navigate('agent')
+        toast.info('已加入发送队列，本轮结束后自动发送')
+      }
+      return
+    }
     if (!fromComposer) {
       polaris.dismissMentorAll()
       setModal(null)
@@ -592,16 +793,17 @@ export default function App() {
     }
     if (pageRef.current !== 'agent') navigate('agent')
     loadMessage().catch(() => {})
-    sending.current = true; setBusy(true); setError('')
+    lastRunOutcomeRef.current = null
+    sending.current = true; setBusyState(true); setError('')
     const priorChat = chat
     const originDraftKey = `mentor-draft-${priorChat?.id || 'new'}`
     if (fromComposer) editText('')
     const sendDraftVer = draftVersion.current
-    const restoreDraftIfUntouched = () => { if (fromComposer && draftVersion.current === sendDraftVer) editText(question) }
-    scrollFollow.followBottom(); cancelPending.current = false
-    runStartedRef.current = false
-    streamContentRef.current = ''
-    streamAbortRef.current?.abort()
+    const restoreDraftIfUntouched = () => {
+      if ((fromComposer || options.fromQueue) && draftVersion.current === sendDraftVer) editText(question)
+    }
+    scrollFollow.followBottom()
+    resetStreamState({ abort: true, clearAssistant: true })
     const streamAbort = new AbortController()
     streamAbortRef.current = streamAbort
     const token = view.current
@@ -610,16 +812,15 @@ export default function App() {
     const priorMessageCount = priorChat?.messages?.length || 0
     pendingSubmissionRef.current = { token, draftKey: originDraftKey, question, priorMessageCount, acknowledged: false }
     const pendingUser = { id: `pending-${Date.now()}`, role: 'user', content: question }
-    assistantId.current = null
     setChat(priorChat ? { ...priorChat, messages: [...priorChat.messages, pendingUser] } : { id: 'pending-chat', title: question.slice(0, 24), messages: [pendingUser] })
     try {
       if (!current) {
         current = await api('/chats', { method: 'POST' })
         if (token !== view.current) {
           api(`/chats/${current.id}`, { method: 'DELETE' }).catch(() => {})
-          if (!sessionStorage.getItem(originDraftKey)) {
-            sessionStorage.setItem(originDraftKey, question)
-            if (draftId.current === 'new' && !text) setText(question)
+          if (!readDraft(originDraftKey)) {
+            writeDraft(originDraftKey, question)
+            if (draftId.current === 'new') setText(cur => cur || question)
           }
           if (pendingSubmissionRef.current?.token === token) pendingSubmissionRef.current = null
           return
@@ -634,12 +835,22 @@ export default function App() {
         }
       }
       activeChatIdRef.current = current.id
+      if (queuesByChatRef.current['pending-chat']?.length) {
+        const pendingQ = queuesByChatRef.current['pending-chat']
+        updateQueues(prev => {
+          const next = { ...prev }
+          delete next['pending-chat']
+          next[current.id] = [...(next[current.id] || []), ...pendingQ]
+          return next
+        })
+      }
+      if (steerNextRef.current?.chatId === 'pending-chat') steerNextRef.current = { ...steerNextRef.current, chatId: current.id }
       if (token === view.current) {
         if (draftId.current === 'new') {
-          const typedWhilePending = sessionStorage.getItem('mentor-draft-new')
+          const typedWhilePending = readDraft('mentor-draft-new')
           if (typedWhilePending) {
-            sessionStorage.setItem(`mentor-draft-${current.id}`, typedWhilePending)
-            sessionStorage.removeItem('mentor-draft-new')
+            writeDraft(`mentor-draft-${current.id}`, typedWhilePending)
+            writeDraft('mentor-draft-new', '')
           }
         }
         draftId.current = current.id
@@ -666,10 +877,10 @@ export default function App() {
           }
           if (!priorChat && latestChat && latestChat.messages.length === 0) {
             api(`/chats/${current.id}`, { method: 'DELETE' }).catch(() => {})
-            const pendingNewDraft = sessionStorage.getItem(`mentor-draft-${current.id}`)
+            const pendingNewDraft = readDraft(`mentor-draft-${current.id}`)
             if (pendingNewDraft) {
-              sessionStorage.setItem('mentor-draft-new', pendingNewDraft)
-              sessionStorage.removeItem(`mentor-draft-${current.id}`)
+              writeDraft('mentor-draft-new', pendingNewDraft)
+              writeDraft(`mentor-draft-${current.id}`, '')
             }
             draftId.current = 'new'
             sessionStorage.setItem('mentor-active-chat', 'new')
@@ -704,21 +915,20 @@ export default function App() {
       await finishRun(token)
     }
   }
-  async function retry() {
+  async function retry(messageId) {
     if (!chat || sending.current) return
     const token = view.current
     const retryChatId = chat.id
     const priorChat = chat
-    sending.current = true; setBusy(true); setError('')
+    lastRunOutcomeRef.current = null
+    sending.current = true; setBusyState(true); setError('')
     scrollFollow.followBottom(true)
-    cancelPending.current = false
-    runStartedRef.current = false
+    resetStreamState({ abort: true, clearAssistant: true })
     activeChatIdRef.current = retryChatId
-    streamAbortRef.current?.abort()
     const streamAbort = new AbortController()
     streamAbortRef.current = streamAbort
     try {
-      await api(`/chats/${retryChatId}/retry`, { method: 'POST', signal: streamAbort.signal })
+      await api(`/chats/${retryChatId}/retry`, { method: 'POST', body: messageId ? { messageId } : {}, signal: streamAbort.signal })
       if (token !== view.current) return
       if (cancelPending.current) {
         cancelPending.current = false
@@ -744,6 +954,53 @@ export default function App() {
     }
     finally { await finishRun(token) }
   }
+  async function editUserMessage(messageId, newText) {
+    const clean = String(newText || '').trim()
+    if (!chat || !clean || sending.current) return
+    if (!config?.configured) { setModal('settings'); return }
+    const idx = chat.messages.findIndex(m => m.id === messageId && m.role === 'user')
+    if (idx < 0) return
+    const targetChatId = chat.id
+    const priorChat = chat
+    const token = ++view.current
+    activeChatIdRef.current = targetChatId
+    sending.current = true
+    setBusyState(true); setStopping(false); setError('')
+    resetStreamState({ abort: true, clearAssistant: true })
+    lastRunOutcomeRef.current = null
+    runStartedRef.current = false
+    cancelPending.current = false
+    scrollFollow.resetFollow()
+    const streamCtrl = new AbortController()
+    streamAbortRef.current = streamCtrl
+    const optimisticMessages = [...chat.messages.slice(0, idx), { id: `pending-edit-${Date.now()}`, role: 'user', content: clean }]
+    setChat({ ...chat, messages: optimisticMessages, ...(idx === 0 ? { title: clean.slice(0, 32) } : {}) })
+    try {
+      const outcome = await editChatMessage(targetChatId, messageId, clean, (event, payload) => {
+        runEvent(event, payload, token)
+      }, { signal: streamCtrl.signal })
+      if (token !== view.current) return
+      if (outcome.reconnect || !outcome.ended) await watchRun(targetChatId, token)
+    } catch (e) {
+      if (token !== view.current) return
+      if (e.name === 'AbortError' || cancelPending.current) {
+        cancelPending.current = false
+        const latestChat = await api(`/chats/${targetChatId}`).catch(() => null)
+        if (token !== view.current) return
+        if (latestChat?.running) {
+          api(`/chats/${targetChatId}/cancel`, { method: 'POST' }).catch(() => {})
+          try { await watchRun(targetChatId, token) } catch {}
+          return
+        }
+        setChat(latestChat || priorChat)
+        return
+      }
+      setChat(priorChat)
+      setError(e.message)
+    } finally {
+      await finishRun(token)
+    }
+  }
   async function loadModels() {
     if (config.models?.length && config.models.every(m => m.reasoning) || modelLoading) return
     setModelLoading(true)
@@ -757,6 +1014,48 @@ export default function App() {
     catch (e) { setError(e.message) }
     finally { setModelLoading(false) }
   }
+  async function setReasoningLevel(next) {
+    if (!config?.configured || reasoningBusy || !next || next === config.reasoningEffort) {
+      setReasoningMenuOpen(false)
+      return
+    }
+    setReasoningBusy(true)
+    try {
+      const result = await api('/config/execution', { method: 'PUT', body: { reasoningEffort: next } })
+      setConfig(result)
+      setReasoningMenuOpen(false)
+      toast.info(next === 'off' ? '已关闭深度思考' : `推理强度已设为「${effortLabel(next)}」`)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setReasoningBusy(false)
+    }
+  }
+  async function toggleQuickReasoning() {
+    if (!config?.configured || reasoningBusy) return
+    const options = config.reasoningOptions || []
+    if (options.length < 2) return
+    const isOn = Boolean(config.reasoningEffort && config.reasoningEffort !== 'off')
+    const next = isOn
+      ? (options.includes('off') ? 'off' : options[0])
+      : (options.find(o => o === 'high') || options.find(o => o === 'medium') || options.find(o => o === 'auto') || options.find(o => o !== 'off'))
+    await setReasoningLevel(next)
+  }
+  useEffect(() => {
+    if (!reasoningMenuOpen) return
+    const onPointerDown = e => {
+      if (reasoningMenuRef.current && !reasoningMenuRef.current.contains(e.target)) setReasoningMenuOpen(false)
+    }
+    const onKeyDown = e => {
+      if (e.key === 'Escape') { e.stopPropagation(); setReasoningMenuOpen(false) }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [reasoningMenuOpen])
   async function stop() {
     if (!chat || stopping) return
     if (pendingDoneRef.current) {
@@ -784,16 +1083,108 @@ export default function App() {
   const sendRef = useRef(send)
   sendRef.current = send
   const stableSend = useCallback(val => sendRef.current(val), [])
+  const retryRef = useRef(retry)
+  retryRef.current = retry
+  const stableRetry = useCallback(messageId => retryRef.current(messageId), [])
+  const editUserRef = useRef(editUserMessage)
+  editUserRef.current = editUserMessage
+  const stableEditUser = useCallback((messageId, newText) => editUserRef.current(messageId, newText), [])
+  const stopRef = useRef(stop)
+  stopRef.current = stop
+  const stableStop = useCallback(() => stopRef.current(), [])
+  const activeQueueKey = chat?.id || 'new'
+  const queuedMessages = queuesByChat[activeQueueKey] || []
+  const removeQueued = useCallback(itemId => {
+    const key = activeChatIdRef.current || draftId.current || 'new'
+    const fallbackKey = chat?.id || key
+    updateQueues(prev => {
+      const targetKey = prev[fallbackKey]?.some(i => i.id === itemId) ? fallbackKey : (prev[key]?.some(i => i.id === itemId) ? key : null)
+      if (!targetKey) return prev
+      const rest = prev[targetKey].filter(i => i.id !== itemId)
+      const next = { ...prev }
+      if (rest.length) next[targetKey] = rest
+      else delete next[targetKey]
+      return next
+    })
+  }, [chat?.id, updateQueues])
+  const clearQueued = useCallback(() => {
+    const key = chat?.id || activeChatIdRef.current || draftId.current || 'new'
+    updateQueues(prev => {
+      if (!prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }, [chat?.id, updateQueues])
+  const editQueued = useCallback(itemId => {
+    const key = chat?.id || activeChatIdRef.current || draftId.current || 'new'
+    const list = queuesByChatRef.current[key] || []
+    const target = list.find(i => i.id === itemId)
+    if (!target) return
+    removeQueued(itemId)
+    const currentText = textarea.current?.value?.trim() || ''
+    editText(currentText ? `${target.text}\n${currentText}` : target.text)
+    requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+  }, [chat?.id, editText, removeQueued])
+  const steerActiveRun = useCallback(async (rawText, { fromComposer = false } = {}) => {
+    const clean = (rawText ?? textarea.current?.value ?? '').trim()
+    if (!clean || !config || loadingChatRef.current) return
+    if (fromComposer) editText('')
+    const targetId = activeChatIdRef.current || chat?.id
+    if (!sending.current || !busyRef.current) {
+      sendRef.current(clean, { fromQueue: true })
+      return
+    }
+    if (!targetId || targetId === 'pending-chat') {
+      steerNextRef.current = { chatId: targetId || 'pending-chat', text: clean }
+      stopRef.current()
+      return
+    }
+    try {
+      await api(`/chats/${targetId}/steer`, { method: 'POST', body: { message: clean } })
+      toast.info('已实时引导当前回答')
+      if (fromComposer) requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+    } catch (e) {
+      if (e?.status === 409) {
+        if (!sending.current) sendRef.current(clean, { fromQueue: true })
+        else {
+          steerNextRef.current = { chatId: targetId, text: clean }
+          stopRef.current()
+        }
+      } else {
+        setError(e.message)
+      }
+    }
+  }, [chat?.id, config, editText, toast])
+  const onComposerSteer = useCallback(() => steerActiveRun(undefined, { fromComposer: true }), [steerActiveRun])
+  const sendQueuedNow = useCallback(itemId => {
+    const key = chat?.id || activeChatIdRef.current || draftId.current || 'new'
+    const list = queuesByChatRef.current[key] || []
+    const target = list.find(i => i.id === itemId)
+    if (!target) return
+    removeQueued(itemId)
+    if (sending.current && busyRef.current) {
+      steerActiveRun(target.text)
+    } else if (!sending.current) {
+      sendRef.current(target.text, { fromQueue: true })
+    }
+  }, [chat?.id, removeQueued, steerActiveRun])
+  const openExecution = useCallback(() => { loadDialogs().catch(() => {}); setModal('execution') }, [])
+  const openSettings = useCallback(() => { loadDialogs().catch(() => {}); setModal('settings') }, [])
   const onNewChat = useCallback(() => { navigate('agent'); newChat() }, [navigate, newChat])
+  const onNewChatRef = useRef(onNewChat)
+  onNewChatRef.current = onNewChat
   const onSelectChat = useCallback(id => { navigate('agent'); selectChat(id) }, [navigate, selectChat])
   const isWelcome = !chat?.messages.length
   const runningReply = busy ? chat?.messages.findLast(m => m.role === 'assistant') : null
   const shownModel = runningReply?.model || config?.model
   const savedCount = workspace.state?.items?.length || 0
   const compareCount = workspace.state?.comparison?.length || 0
-  const mentorTotalCount = Object.keys(polaris.insights || {}).length
+  const mentorTotalCount = useMemo(() => Object.keys(polaris.insights || {}).length || data?.metadata?.counts?.web_profiles || data?.metadata?.counts?.mentors || 0, [polaris.insights, data])
+  const profileColleges = useMemo(() => data?.metadata?.profile_colleges || data?.metadata?.colleges || [], [data])
   const openMentors = useCallback(() => { loadQuickSearch().catch(() => {}); polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('mentors') }, [closeSidebar, polaris, navigate])
   const openLibrary = useCallback(() => { loadWorkbench().catch(() => {}); polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('library') }, [closeSidebar, polaris, navigate])
+  const openSourcesModal = useCallback(() => { closeSidebar(); sources() }, [closeSidebar, sources])
   const focusAgent = useCallback(() => { polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('agent'); requestAnimationFrame(() => textarea.current?.focus()) }, [closeSidebar, polaris, navigate])
   const showChatExport = page === 'agent' && !isWelcome
   useEffect(() => {
@@ -803,17 +1194,17 @@ export default function App() {
         ? `候选库 · ${APP_NAME}`
         : (chat?.title ? `${chat.title} · ${APP_NAME}` : APP_NAME)
   }, [page, chat?.title])
-  const composer = <Composer ref={textarea} chat={chat} config={config} colleges={data?.metadata?.profile_colleges||data?.metadata?.colleges||[]} loading={loadingChat} busy={busy} stopping={stopping} text={text} onText={editText} onSend={() => send()} onStop={stop} onLatest={scrollFollow.latest} showLatest={scrollFollow.showLatest&&!isWelcome} onExecution={() => { loadDialogs().catch(() => {}); setModal('execution') }}/>
+  const composer = <Composer ref={textarea} chat={chat} config={config} colleges={profileColleges} loading={loadingChat} busy={busy} stopping={stopping} text={text} onText={editText} onSend={stableSend} onSteer={onComposerSteer} onStop={stableStop} onLatest={scrollFollow.latest} showLatest={scrollFollow.showLatest&&!isWelcome} onExecution={openExecution} onToggleReasoning={toggleQuickReasoning} reasoningBusy={reasoningBusy} scopedCollege={scopedCollege} onScopedCollege={setScopedCollege} queue={queuedMessages} onRemoveQueued={removeQueued} onEditQueued={editQueued} onSendQueuedNow={sendQueuedNow} onClearQueue={clearQueued} isMac={isMac}/>
   return <div className="app-shell">
     {sidebar && <div className="sidebar-backdrop" onClick={closeSidebar}/>}
-    <Sidebar chats={chats} chatId={chat?.id} usage={usage} configured={Boolean(config)} open={sidebar} collapsed={sidebarCollapsed} isMac={isMac} onCollapse={collapseSidebar} onClose={closeSidebar} onNew={onNewChat} onSelect={onSelectChat} onSearch={searchChats} onRemove={removeChat} onRename={showRename} onTrash={showTrash} onSettings={showSettings} onUsage={showUsage} onShortcuts={showShortcuts} />
-    <main className="chat-main"><header className="topbar"><div className="topbar-left"><button ref={sidebarToggle} className="icon-button desktop-sidebar-toggle" aria-label={sidebarCollapsed?"展开侧栏":"收起侧栏"} title={sidebarCollapsed?"展开侧栏":"收起侧栏"} aria-expanded={!sidebarCollapsed} aria-controls="sidebar-content" onClick={()=>setSidebarCollapsed(value=>!value)}>{sidebarCollapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}</button><button ref={mobileToggle} className="icon-button mobile-menu" aria-label="打开对话列表" aria-expanded={sidebar} onClick={() => setSidebar(true)}><Menu size={19}/></button><h1 className="topbar-topic" title={showChatExport ? chat.title : undefined}>{page === 'mentors' ? '查看导师' : page === 'library' ? '候选库' : isWelcome ? '新对话' : chat.title}</h1></div><nav className="core-nav" aria-label="核心功能"><button type="button" className={'core-nav-btn'+(page==='agent'?' active':'')} aria-label="Agent 交互" title="Agent 交互" aria-current={page==='agent'?'page':undefined} onClick={focusAgent}><MessageSquare size={13} aria-hidden="true"/><span>Agent 交互</span></button><button type="button" className={'core-nav-btn quick-search-trigger'+(page==='mentors'?' active':'')} aria-keyshortcuts="Meta+K Control+K" aria-current={page==='mentors'?'page':undefined} onClick={openMentors} aria-label="查看导师" title={`查看全校导师档案（${isMac?'⌘K':'Ctrl+K'}）`}><Search size={13} aria-hidden="true"/><span>查看导师</span><kbd aria-hidden="true">{isMac?'⌘K':'Ctrl K'}</kbd></button><button type="button" className={'core-nav-btn workspace-open-button'+(page==='library'?' active':'')} aria-current={page==='library'?'page':undefined} onClick={openLibrary} aria-label="候选库" title="打开候选库"><Bookmark size={13} aria-hidden="true"/><span>候选库</span>{savedCount>0&&<small aria-hidden="true">{savedCount}</small>}</button></nav><div className="topbar-right">{config?.configured ? <div className="model-pill model-picker"><select aria-label="选择模型" value={shownModel} onFocus={loadModels} onChange={e => changeModel(e.target.value)} disabled={busy || modelLoading}>{!config.models?.some(m => m.id === shownModel) && <option value={shownModel}>{shownModel}</option>}{config.models?.map(m => <option key={m.id} value={m.id}>{modelLabel(m,{compact:true})}</option>)}</select>{modelLoading ? <LoaderCircle className="spin" size={12}/> : <ChevronDown size={13}/>}</div> : <button className="model-pill" onClick={() => { if (config) { loadDialogs().catch(() => {}); setModal('settings') } }}>连接模型<ChevronDown size={13}/></button>}{config?.configured && <button className="reasoning-button" aria-label="推理强度与上下文设置" onClick={() => { loadDialogs().catch(() => {}); setModal('execution') }} title="推理强度与上下文设置"><SlidersHorizontal size={14}/><span>推理 · {effortLabel(runningReply?.reasoningEffort || config.reasoningEffort || 'off')}</span></button>}<button className="data-button" aria-label="资料与来源" onClick={() => sources()} disabled={!data}><Database size={15}/><span>资料</span></button>{data && !vaultStatus?.locked && <ExportMenu variant="topbar" className="export-topbar-trigger" label={showChatExport ? '多格式导出' : '导出数据'} ariaLabel={showChatExport ? '导出为 Excel / PDF / Word / MD / TXT' : '快捷导出导师数据'} showPresets={true} presetsOnly={!showChatExport} getPayload={showChatExport ? (format => ({ kind: 'chat', format, chatId: chat.id, title: chat.title })) : undefined} onSuccess={({ filename }) => toast.success(`已导出 ${filename}`)} onError={err => setError(err.message)} />}{showChatExport && <button className="icon-button export-chat" aria-label="导出对话" title="导出对话 Markdown" onClick={exportChat}><FileText size={16}/></button>}</div></header>
+    <Sidebar chats={chats} chatId={chat?.id} page={page} mentorCount={mentorTotalCount} savedCount={savedCount} usage={usage} configured={Boolean(config)} hasUpdate={Boolean(updateState?.available)} updateVersion={updateState?.latestVersion || ''} open={sidebar} collapsed={sidebarCollapsed} isMac={isMac} onCollapse={collapseSidebar} onClose={closeSidebar} onNew={onNewChat} onSelect={onSelectChat} onSearch={searchChats} onRemove={removeChat} onRename={showRename} onTogglePin={togglePinChat} onOpenMentors={openMentors} onOpenLibrary={openLibrary} onOpenSources={data ? openSourcesModal : undefined} onTrash={showTrash} onSettings={showSettings} onUsage={showUsage} onShortcuts={showShortcuts} />
+    <main className="chat-main"><header className="topbar"><div className="topbar-left"><button ref={sidebarToggle} className="icon-button desktop-sidebar-toggle" aria-label={sidebarCollapsed?"展开侧栏":"收起侧栏"} title={sidebarCollapsed?"展开侧栏":"收起侧栏"} aria-expanded={!sidebarCollapsed} aria-controls="sidebar-content" onClick={()=>setSidebarCollapsed(value=>!value)}>{sidebarCollapsed?<PanelLeftOpen size={18}/>:<PanelLeftClose size={18}/>}</button>{sidebarCollapsed && <button type="button" className="icon-button topbar-collapsed-new" aria-label="开启新对话" title={`开启新对话（${isMac ? '⌘N' : 'Ctrl N'}）`} onClick={onNewChat}><Plus size={17}/></button>}<button ref={mobileToggle} className="icon-button mobile-menu" aria-label="打开对话列表" aria-expanded={sidebar} onClick={() => setSidebar(true)}><Menu size={19}/></button><h1 className="topbar-topic" title={showChatExport ? chat.title : undefined}>{page === 'mentors' ? '查看导师' : page === 'library' ? '候选库' : isWelcome ? '新对话' : chat.title}</h1></div><nav className="core-nav" aria-label="核心功能"><button type="button" className={'core-nav-btn'+(page==='agent'?' active':'')} aria-label="Agent 交互" title="Agent 交互" aria-current={page==='agent'?'page':undefined} onClick={focusAgent}><MessageSquare size={13} aria-hidden="true"/><span>Agent 交互</span></button><button type="button" className={'core-nav-btn quick-search-trigger'+(page==='mentors'?' active':'')} aria-keyshortcuts="Meta+K Control+K" aria-current={page==='mentors'?'page':undefined} onClick={openMentors} aria-label="查看导师" title={`查看全校导师档案（${isMac?'⌘K':'Ctrl+K'}）`}><Search size={13} aria-hidden="true"/><span>查看导师</span><kbd aria-hidden="true">{isMac?'⌘K':'Ctrl K'}</kbd></button><button type="button" className={'core-nav-btn workspace-open-button'+(page==='library'?' active':'')} aria-current={page==='library'?'page':undefined} onClick={openLibrary} aria-label="候选库" title="打开候选库"><Bookmark size={13} aria-hidden="true"/><span>候选库</span>{savedCount>0&&<small aria-hidden="true">{savedCount}</small>}</button></nav><div className="topbar-right">{config?.configured ? <div className="model-pill model-picker"><select aria-label="选择模型" value={shownModel} onFocus={loadModels} onChange={e => changeModel(e.target.value)} disabled={busy || modelLoading}>{!config.models?.some(m => m.id === shownModel) && <option value={shownModel}>{shownModel}</option>}{config.models?.map(m => <option key={m.id} value={m.id}>{modelLabel(m,{compact:true})}</option>)}</select>{modelLoading ? <LoaderCircle className="spin" size={12}/> : <ChevronDown size={13}/>}</div> : <button className="model-pill" onClick={() => { if (config) { loadDialogs().catch(() => {}); setModal('settings') } }}>连接模型<ChevronDown size={13}/></button>}{config?.configured && <div className="reasoning-menu-wrap" ref={reasoningMenuRef}><button type="button" className={`reasoning-button${reasoningMenuOpen ? ' is-open' : ''}`} aria-label="推理强度与上下文设置" aria-expanded={reasoningMenuOpen} onClick={() => setReasoningMenuOpen(v => !v)} title="切换推理强度或打开上下文设置"><SlidersHorizontal size={14}/><span>推理 · {effortLabel(runningReply?.reasoningEffort || config.reasoningEffort || 'off')}</span></button>{reasoningMenuOpen && <div className="reasoning-popover" role="region" aria-label="快捷切换推理强度"><div className="reasoning-popover-head">推理强度</div><div className="reasoning-popover-opts" role="radiogroup" aria-label="选择推理档位">{(config.reasoningOptions || ['off', 'auto']).map(opt => { const active = (config.reasoningEffort || 'off') === opt; return <button key={opt} type="button" role="radio" aria-checked={active} disabled={reasoningBusy} className={`reasoning-popover-opt${active ? ' is-active' : ''}`} onClick={() => setReasoningLevel(opt)}><span>{effortLabel(opt)}</span>{active && <Check size={13} aria-hidden="true"/>}</button> })}</div><button type="button" className="reasoning-popover-more" onClick={() => { setReasoningMenuOpen(false); loadDialogs().catch(() => {}); setModal('execution') }}><SlidersHorizontal size={12} aria-hidden="true"/><span>上下文与压缩设置…</span></button></div>}</div>}<button className="data-button" aria-label="资料与来源" onClick={() => sources()} disabled={!data}><Database size={15}/><span>资料</span></button>{data && !vaultStatus?.locked && <ExportMenu variant="topbar" className="export-topbar-trigger" label={showChatExport ? '多格式导出' : '导出数据'} ariaLabel={showChatExport ? '导出为 Excel / PDF / Word / MD / TXT' : '快捷导出导师数据'} showPresets={true} presetsOnly={!showChatExport} getPayload={showChatExport ? (format => ({ kind: 'chat', format, chatId: chat.id, title: chat.title })) : undefined} onSuccess={({ filename }) => toast.success(`已导出 ${filename}`)} onError={err => setError(err.message)} />}{showChatExport && <button className="icon-button export-chat" aria-label="导出对话" title="导出对话 Markdown" onClick={exportChat}><FileText size={16}/></button>}</div></header>
       {vaultStatus?.locked && <div className="vault-lock-banner" role="region" aria-label="导师加密库锁定提示"><div className="vault-lock-banner-copy"><Lock size={15} aria-hidden="true"/><span>导师加密库当前处于锁定状态（{vaultStatus.vaults || 6} 个加密数据集未解密），暂仅展示空目录。</span></div><button type="button" className="primary-button vault-lock-banner-btn" onClick={() => { loadDialogs().catch(() => {}); setModal('vault-unlock') }}>解锁导师库</button></div>}
       {error && <div className="app-error" role="alert"><span>{error}</span><button onClick={() => config ? setError('') : initialize()}>{config ? '关闭' : '重试'}</button></div>}
       <div className="app-page agent-page" hidden={page !== 'agent'}>
         <div className="conversation-panel">
         <div className={`conversation-scroll${isWelcome ? ' is-empty' : ''}`} ref={scrollFollow.scrollRef} role="region" aria-label="对话内容" tabIndex={0} onScroll={scrollFollow.trackScroll} onWheel={scrollFollow.wheelScroll} onTouchStart={scrollFollow.touchStart} onTouchMove={scrollFollow.touchScroll} onKeyDown={scrollFollow.keyScroll}>
-          {isWelcome ? <div className="start-view"><Welcome data={data} failed={Boolean(error && !data)} mentorCount={mentorTotalCount} savedCount={savedCount} compareCount={compareCount} isMac={isMac} vaultLocked={Boolean(vaultStatus?.locked)} configured={config?.configured} onOpenSettings={() => { loadDialogs().catch(() => {}); setModal('settings') }} onOpenMentors={openMentors} onOpenLibrary={openLibrary}>{composer}</Welcome></div> : <div className="messages"><ChunkErrorBoundary label="对话消息" inline resetKey={chat?.id}><Suspense fallback={<MessageListSkeleton/>}>{chat.messages.map(m => <Message key={m.id} message={m} chatId={chat.id} chatTitle={chat.title} mentorTotal={data?.metadata?.counts?.mentors} onRetry={m===chat.messages.at(-1)&&!busy?retry:undefined} onFollowUp={m===chat.messages.at(-1)&&!busy?stableSend:undefined} onSources={sources} isFollowing={isFollowing}/>)}</Suspense></ChunkErrorBoundary>{busy && chat.messages.at(-1)?.role === 'user' && <div className="connecting"><LoaderCircle className="spin" size={15}/><span>连接中…</span></div>}</div>}
+          {isWelcome ? <div className="start-view"><Welcome data={data} failed={Boolean(error && !data)} vaultLocked={Boolean(vaultStatus?.locked)} configured={config?.configured} onOpenSettings={openSettings} onQuickAsk={stableSend}>{composer}</Welcome></div> : <div className="messages"><ChunkErrorBoundary label="对话消息" inline resetKey={chat?.id}><Suspense fallback={<MessageListSkeleton/>}>{chat.messages.map((m, idx) => <Message key={m.id} message={m} chatId={chat.id} chatTitle={chat.title} mentorTotal={data?.metadata?.counts?.mentors} busy={busy} trailingCount={chat.messages.length - 1 - idx} onEditUser={stableEditUser} onRetry={!busy && m.role === 'assistant' && ['complete','error','canceled'].includes(m.status) ? () => stableRetry(m.id) : undefined} onFollowUp={m===chat.messages.at(-1)&&!busy?stableSend:undefined} onSources={sources} isFollowing={isFollowing}/>)}</Suspense></ChunkErrorBoundary>{busy && chat.messages.at(-1)?.role === 'user' && <div className="connecting"><LoaderCircle className="spin" size={15}/><span>连接中…</span></div>}</div>}
         </div>
         </div>
         {!isWelcome && composer}
@@ -839,13 +1230,13 @@ export default function App() {
     </main>
     <ChunkErrorBoundary label="弹窗内容" inline resetKey={`${modal || ''}:${polaris.dossier?.key || polaris.dossier?.name || ''}`} onClose={() => { setModal(null); polaris.dismissMentorAll() }}>
       <Suspense fallback={null}>
-        {['settings', 'execution'].includes(modal) && config && <Settings initialTab={modal === 'execution' ? 'execution' : 'connection'} config={config} onClose={closeModal} onSaved={c => { setConfig(c); setModal(null); toast.success(c.warning || '已保存');  textarea.current?.focus() }}/>}
+        {['settings', 'execution', 'updates'].includes(modal) && config && <Settings initialTab={modal === 'execution' ? 'execution' : modal === 'updates' ? 'updates' : 'connection'} config={config} updateState={updateState} onCheckUpdate={handleCheckUpdate} onApplyUpdate={handleApplyUpdate} onUpdatePrefs={handleUpdatePrefs} onClose={closeModal} onSaved={c => { setConfig(c); setModal(null); toast.success(c.warning || '已保存');  textarea.current?.focus() }}/>}
         {modal === 'vault-unlock' && <VaultUnlockDialog status={vaultStatus} onUnlocked={handleVaultUnlocked} onClose={closeModal}/>}
         {modal === 'usage' && <Usage usage={usage} onClose={closeModal}/>}
         {modal === 'shortcuts' && <ShortcutHelp isMac={isMac} onClose={closeModal}/>}
-        {modal === 'sources' && data && <Sources data={data} selected={sourceId} onClose={closeModal}/>}
+        {modal === 'sources' && data && <Sources data={data} selected={sourceId} context={sourceContext} onClose={closeModal}/>}
         {modal === 'rename' && renameTarget && <RenameConversation chat={renameTarget} onSave={renameChat} onClose={closeModal}/>}
-        {modal === 'trash' && <Trash onRestore={restoreChat} onClose={closeModal}/>}
+        {modal === 'trash' && <Trash onRestore={restoreChat} onCleared={refreshHistory} onClose={closeModal}/>}
         {polaris.dossier && <MentorDossier onAsk={stableSend} busy={busy}/>}
       </Suspense>
     </ChunkErrorBoundary>

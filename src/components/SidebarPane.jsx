@@ -9,15 +9,21 @@ export default function SidebarPane({ children, collapsed, open, onCollapse }) {
     try { return bounded(Number(localStorage.getItem('mentor-sidebar-width')) || defaultWidth) }
     catch { return defaultWidth }
   })
-  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 760px)').matches)
+  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 960px)').matches)
   const panel = useRef(), handle = useRef(), drag = useRef(null), frame = useRef(null)
-  function apply(value) { panel.current.style.setProperty('--sidebar-width', `${value}px`) }
+  function apply(value) {
+    panel.current.style.setProperty('--sidebar-width', `${value}px`)
+    document.documentElement.style.setProperty('--sidebar-width', `${value}px`)
+  }
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sidebar-width', `${width}px`)
+  }, [width])
   function commit(value) {
     apply(value); setWidth(value)
     try { localStorage.setItem('mentor-sidebar-width', String(value)) } catch { /* Layout remains usable without storage. */ }
   }
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 760px)'), change = () => setMobile(media.matches)
+    const media = window.matchMedia('(max-width: 960px)'), change = () => setMobile(media.matches)
     media.addEventListener('change', change)
     return () => media.removeEventListener('change', change)
   }, [])

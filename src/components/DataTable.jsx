@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ArrowUpDown, Bookmark, ChevronDown, ChevronLeft, ChevronRight, Columns3, Download, List, Search, Star, Table2, X } from 'lucide-react'
 import { columnLabel, display, formatAcademicSummary, formatDisciplineText, formatTableField, internalColumn, isMissing, isStatusColumn, numericColumn, statusInfo,csvText } from '../presentation.js'
 import {api,downloadFile} from '../api.js'
@@ -48,13 +48,15 @@ function TextCell({ value, content, preview=value }) {
   </details>
 }
 
-export default function DataTable({ rows, columns, pageSize = 8, renderCell, caption, layout = 'auto', purpose, streaming = false, expectedRows = null }) {
+export default memo(function DataTable({ rows, columns, pageSize = 8, renderCell, caption, layout = 'auto', purpose, streaming = false, expectedRows = null, hideSearch = false, expanded = false }) {
   const workspace=useWorkspace(),polaris=usePolaris(),toast=useToast()
   const [page, setPage] = useState(0), [sort, setSort] = useState(null), [width, setWidth] = useState(0), [chosen, setChosen] = useState(null)
   const [query,setQuery] = useState(''), [size,setSize] = useState(pageSize)
   const deferredQuery = useDeferredValue(query)
   const [selected,setSelected] = useState([]),[compareOpen,setCompareOpen] = useState(false)
-  const root = useRef()
+  const [scrollHints, setScrollHints] = useState({ left: false, right: false })
+  const [compScrollHints, setCompScrollHints] = useState({ left: false, right: false })
+  const root = useRef(), tableScrollRef = useRef(null), compScrollRef = useRef(null)
   const effectiveTotal = Math.max(rows.length, Number.isFinite(expectedRows) ? expectedRows : 0)
   const sampleRows = useMemo(() => (rows.length > 60 ? rows.slice(0, 60) : rows), [rows])
   const visible = useMemo(
@@ -124,7 +126,8 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
         const len = String(row[c.key] ?? '').length
         if (len > maxLen) maxLen = len
       }
-      const w = c === nameColumn ? 116 : c.numeric ? 108 : ['招生组', '专业代码'].includes(columnLabel(c)) ? 80 : isStatusColumn(c) ? 160 : maxLen > 45 ? 240 : 160
+      const isOrd = c.numeric && ordinalColumn(c)
+      const w = isOrd ? 92 : c === nameColumn ? 116 : c.numeric ? 108 : ['招生组', '专业代码'].includes(columnLabel(c)) ? 80 : isStatusColumn(c) ? 160 : maxLen > 45 ? 240 : 160
       map.set(c.key, w)
       minSum += w
       if (!c.numeric && c !== nameColumn && maxLen > flexMaxLen) {
@@ -158,9 +161,8 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
   const mentorIdentity=row=>JSON.stringify([row.name||row.mentor_name,row.college||''])
   const selectedRows=selected.map(row=>rows.find(current=>mentorIdentity(current)===mentorIdentity(row))||row)
   const mentorSelector=row=>({name:row.name||row.mentor_name,college:row.college})
-  async function openComparison(){
-    try{if(workspace)await api('/workbench/comparison/check',{method:'POST',body:{mentors:selectedRows.map(mentorSelector)}});setCompareOpen(true)}
-    catch(error){workspace?.fail(error)}
+  function openComparison(){
+    setCompareOpen(true)
   }
   const autoComparisonEligible = Boolean(stableComparison && width >= 148 + effectiveTotal * 210)
   const stickyStreamTableRef = useRef(false)
@@ -184,14 +186,38 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
                 ? 'cards'
                 : 'table'
   const mode = layout === 'auto' ? chosen==='comparison'&&width<640?preferred:chosen||preferred : layout
-  function cell(row, column) {
+  const syncScrollHints = useCallback(() => {
+    const el = tableScrollRef.current
+    if (!el) {
+      setScrollHints(prev => (prev.left || prev.right ? { left: false, right: false } : prev))
+      return
+    }
+    const left = el.scrollLeft > 4
+    const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 4
+    setScrollHints(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
+  const syncCompScrollHints = useCallback(() => {
+    const el = compScrollRef.current
+    if (!el) {
+      setCompScrollHints(prev => (prev.left || prev.right ? { left: false, right: false } : prev))
+      return
+    }
+    const left = el.scrollLeft > 4
+    const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 4
+    setCompScrollHints(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
+  useLayoutEffect(() => {
+    if (mode === 'table') syncScrollHints()
+    else if (mode === 'comparison') syncCompScrollHints()
+  }, [mode, width, minimum, shown.length, syncScrollHints, syncCompScrollHints])
+  function cell(row, column, precomputedMentorInfo) {
     const value = row[column.key], rawText = display(value, column), status = isStatusColumn(column) ? statusInfo(value) : null
     if((column.key==='url'||columnLabel(column)==='原始网页')&&publicWebUrl(value))return <a href={publicWebUrl(value)} target="_blank" rel="noopener noreferrer" className="table-source-link">查看原始网页 ↗</a>
     if(singlePerson&&['training_evidence','topic_evidence'].includes(column.key))return <EvidenceText text={rawText}/>
-    const mentorInfo = polaris.lookup(row)
+    const mentorInfo = precomputedMentorInfo !== undefined ? precomputedMentorInfo : polaris.lookup(row)
     const text = formatRowField(row, column, mentorInfo)
-    if (studentColumn && (column.key === 'mentor_name' || columnLabel(column) === '导师') && !isMissing(value)) {
-      const advisor = polaris.lookup({ name: value, college: row.college })
+    if ((column.key === 'mentor_name' || column.key === 'name' || columnLabel(column) === '导师') && !isMissing(value) && !(studentColumn && column === studentColumn)) {
+      const advisor = studentColumn ? polaris.lookup({ name: value, college: row.college }) : mentorInfo
       if (advisor) return <button type="button" className="table-mentor-link" onClick={() => polaris.openMentor(advisor)} title={`查看 ${text} 的导师档案`}>{text}</button>
     }
     return status ? <span className={`data-status ${value === 'unique' ? 'verified' : 'uncertain'}`} title={status[1]}>{status[0]}</span> : isMissing(value) ? <span className="missing" aria-label="暂无资料">—</span> : column.numeric ? text : <TextCell value={text} preview={column.key==='academic_summary'?text:factLabels[column.key]?previewFact(row,column,mentorInfo):text} content={renderCell?.(row, column)}/>
@@ -206,11 +232,12 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
       if(seen.has(text))return false
       seen.add(text);return true
     })
+    const previewMap=new Map(facts.map(column=>[column.key,previewFact(row,column,mentorInfo)]))
     const Tag=facts.length?'details':'div',Summary=facts.length?'summary':'header'
     const meaningful=facts.filter(column=>column.key!=='group')
     const priorities=['internship','management','graduation','personal_directions','directions','mentor_note']
     const metrics=attributes.filter(column=>!isMissing(row[column.key])&&(column.type==='money'||/(?:^|_)(?:student_count|exam_count|recommended_count)$/.test(column.key)))
-    const snippets=(meaningful.length?meaningful:facts).filter(column=>!facts.some(other=>other!==column&&previewFact(row,column,mentorInfo).length>32&&previewFact(row,other,mentorInfo).length>previewFact(row,column,mentorInfo).length&&previewFact(row,other,mentorInfo).includes(previewFact(row,column,mentorInfo)))).toSorted((a,b)=>(priorities.includes(a.key)?priorities.indexOf(a.key):99)-(priorities.includes(b.key)?priorities.indexOf(b.key):99)).slice(0,2)
+    const snippets=(meaningful.length?meaningful:facts).filter(column=>{const cur=previewMap.get(column.key)||'';return cur.length<=32||!facts.some(other=>{if(other===column)return false;const otherText=previewMap.get(other.key)||'';return otherText.length>cur.length&&otherText.includes(cur)})}).toSorted((a,b)=>(priorities.includes(a.key)?priorities.indexOf(a.key):99)-(priorities.includes(b.key)?priorities.indexOf(b.key):99)).slice(0,2)
     const rankNum=Number(row[ordinal.key])
     const rankTier=rankNum===1?' tier-1':rankNum===2?' tier-2':rankNum===3?' tier-3':''
     const academicBrief=formatAcademicSummary((!isMissing(row.academic_summary)&&row.academic_summary)||mentorInfo?.academicSummary,mentorInfo?.title||row.professional_title)
@@ -231,7 +258,7 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
       <Summary className="rank-record-summary">
         <span className="rank-order"><span className={'rank-number'+rankTier}>{display(row[ordinal.key],ordinal)}</span></span>
         <span className="rank-identity"><span className="rank-name-row"><strong>{display(row[nameColumn.key],nameColumn)}</strong>{mentorInfo?.doctoral&&<span className="rank-badge-doc">博导</span>}</span>{college&&!isMissing(row[college.key])&&<small>{display(row[college.key],college)}</small>}<span className="rank-meta-pills">{rating&&!isMissing(row[rating.key])&&<small className="rank-rating" title="学生评价"><Star size={11}/>{display(row[rating.key],rating)}<span>/ 5</span></small>}{mentorInfo?.title&&<span className="rank-title-badge">{mentorInfo.title}</span>}</span>{mentorInfo&&polaris.match(mentorInfo)&&<span className="rank-match"><MatchRing match={polaris.match(mentorInfo)} size={30}/>契合</span>}</span>
-        <span className="rank-snippet">{insightText?<span className="rank-insight">{insightText}</span>:snippets.map(column=><span className="rank-snippet-fact" key={column.key}><span className="rank-snippet-label">{factLabels[column.key]||columnLabel(column)}</span><span className="rank-snippet-value">{previewFact(row,column,mentorInfo)}</span></span>)}{(showAcademic||showEnrollment)&&<span className="rank-highlights">{showAcademic&&<span className="rank-highlight"><b>学术</b><span>{academicBrief}</span></span>}{showEnrollment&&<span className="rank-highlight tone-choice"><b>生源</b><span>{enrollmentBrief}</span></span>}</span>}<FlagChips insight={mentorInfo} tones={['bad','good']} className="rank-flags"/>{metrics.length>0&&<span className="rank-metrics">{metrics.map(column=><span key={column.key}>{columnLabel(column)}<b>{display(row[column.key],column)}</b></span>)}</span>}{!hasSnippetContent&&(fallbackDirections?<span className="rank-snippet-fact"><span className="rank-snippet-label">研究方向</span><span className="rank-snippet-value">{formatDisciplineText(fallbackDirections)}</span></span>:fallbackNote?<span className="rank-snippet-fact"><span className="rank-snippet-label">档案摘要</span><span className="rank-snippet-value">{formatDisciplineText(fallbackNote)}</span></span>:<span className="rank-snippet-fallback">{mentorInfo?.evidence?.sources?`已收录 ${mentorInfo.evidence.sources} 份公开资料 · 点击查看完整档案`:'点击展开详情或查看导师档案'}</span>)}</span>
+        <span className="rank-snippet">{insightText?<span className="rank-insight">{insightText}</span>:snippets.map(column=><span className="rank-snippet-fact" key={column.key}><span className="rank-snippet-label">{factLabels[column.key]||columnLabel(column)}</span><span className="rank-snippet-value">{previewMap.get(column.key)}</span></span>)}{(showAcademic||showEnrollment)&&<span className="rank-highlights">{showAcademic&&<span className="rank-highlight"><b>学术</b><span>{academicBrief}</span></span>}{showEnrollment&&<span className="rank-highlight tone-choice"><b>生源</b><span>{enrollmentBrief}</span></span>}</span>}<FlagChips insight={mentorInfo} tones={['bad','good']} className="rank-flags"/>{metrics.length>0&&<span className="rank-metrics">{metrics.map(column=><span key={column.key}>{columnLabel(column)}<b>{display(row[column.key],column)}</b></span>)}</span>}{!hasSnippetContent&&(fallbackDirections?<span className="rank-snippet-fact"><span className="rank-snippet-label">研究方向</span><span className="rank-snippet-value">{formatDisciplineText(fallbackDirections)}</span></span>:fallbackNote?<span className="rank-snippet-fact"><span className="rank-snippet-label">档案摘要</span><span className="rank-snippet-value">{formatDisciplineText(fallbackNote)}</span></span>:<span className="rank-snippet-fallback">{mentorInfo?.evidence?.sources?`已收录 ${mentorInfo.evidence.sources} 份公开资料 · 点击查看完整档案`:'点击展开详情或查看导师档案'}</span>)}</span>
         {facts.length>0&&<ChevronDown size={15} className="rank-expand"/>}
       </Summary>
       {facts.length>0&&<dl className="rank-facts">{facts.map(column=>{const formatted=formatRowField(row,column,mentorInfo);return <div key={column.key}><dt>{columnLabel(column)}</dt><dd>{renderCell?.(row,column)??formatted}</dd></div>})}</dl>}
@@ -243,10 +270,14 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
     return <section className={`record-card${studentColumn?' student-record':''}`} key={row.__index ?? index}><h4>{display(row[nameColumn.key],nameColumn)}{info&&<button className="record-dossier" onClick={()=>polaris.openMentor(row)} aria-label={'查看导师档案 '+display(row[nameColumn.key],nameColumn)}><IdCard size={13}/>档案</button>}</h4>
       {info&&singlePerson&&<FlagChips insight={info} className="record-flags"/>}
       {summary&&!isMissing(row[summary.key])&&<p className="profile-summary">{display(row[summary.key],summary)}</p>}
-      <dl>{attributes.filter(column=>column!==summary).map(column=><div className={`${column.numeric?'record-metric':''}${singlePerson&&formatRowField(row,column,info).length<36?' record-compact':''}`} key={column.key}><dt>{columnLabel(column)}</dt><dd>{cell(row,column)}</dd></div>)}</dl>
+      <dl>{attributes.filter(column=>column!==summary).map(column=><div className={`${column.numeric?'record-metric':''}${singlePerson&&formatRowField(row,column,info).length<36?' record-compact':''}`} key={column.key}><dt>{columnLabel(column)}</dt><dd>{cell(row,column,info)}</dd></div>)}</dl>
     </section>
   }
-  const showSearchToolbar = effectiveTotal > pageSize || rows.length > pageSize || Boolean(query)
+  const showSearchToolbar = !hideSearch && (effectiveTotal > pageSize || rows.length > pageSize || Boolean(query))
+  const isDenseComparison = shown.length >= 5
+  const compLeadCol = isDenseComparison ? 132 : 136
+  const compPersonCol = isDenseComparison ? 196 : 204
+  const compMinWidth = compLeadCol + shown.length * compPersonCol
   const modes = ranked?[['ranking',List,'推荐'],...(stableComparison&&width>=640?[['comparison',Columns3,'对比']]:[]),['table',Table2,'表格']]:width && width < 640 || wideText && !stableComparison ? [['cards', List, '列表'], ['table', Table2, '表格']] : stableComparison ? [['comparison', Columns3, '对比'], ['table', Table2, '表格']] : []
   return <div className={`data-table-container layout-${mode}${width>0&&width<640?' is-compact':''}${singlePerson?' single-mentor':''}${streaming?' is-streaming-artifact':''}`} ref={root}>
     {(showSearchToolbar || layout==='auto'&&modes.length>0) && <div className="data-table-toolbar">
@@ -254,20 +285,20 @@ export default function DataTable({ rows, columns, pageSize = 8, renderCell, cap
       {layout === 'auto' && modes.length > 0 && <div className="data-layout-controls" role="group" aria-label="数据显示方式">{modes.map(([value, Icon, label]) => <button key={value} className={mode === value ? 'selected' : ''} onClick={() => setChosen(value)} aria-pressed={mode === value}><Icon size={14}/>{label}</button>)}</div>}
     </div>}
     {canCompare&&selectedRows.length>0&&<div className="comparison-selection" role="region" aria-label="待对比导师"><span>已选 <b>{selectedRows.length}</b> 位<span className="selection-names">{selectedRows.map(row=>display(row[nameColumn.key],nameColumn)).join('、')}</span></span><div>{workspace&&<button className="selection-to-workspace" onClick={()=>workspace.mutate('/workbench/comparison','PATCH',{add:selectedRows.map(mentorSelector)}).then(()=>{toast.success(`已将 ${selectedRows.length} 位导师加入工作台对比名单`);if(selectedRows.length>=2)setCompareOpen(true)}).catch(()=>{})}>放入工作台对比</button>}<button className="selection-clear" onClick={()=>setSelected([])}>清空</button><button className="selection-compare" disabled={selectedRows.length<2} onClick={openComparison}><Columns3 size={14}/>对比{selectedRows.length>1?`这 ${selectedRows.length} 位`:''}</button></div></div>}
-    {!sorted.length ? <div className="table-empty">{query?'表中没有匹配的记录':'没有符合条件的记录'}</div> : mode==='ranking'?<div className="ranking-list">{shown.map(rankRecord)}</div>:mode === 'comparison' ? <>{!studentColumn&&<DuelPanel rows={shown}/>}<div className="comparison-scroll" tabIndex={0} aria-label="导师对比，可滚动查看全部内容"><table className="comparison-table" style={{minWidth:136+shown.length*210}}>
+    {!sorted.length ? <div className="table-empty">{query?'表中没有匹配的记录':'没有符合条件的记录'}</div> : mode==='ranking'?<div className="ranking-list">{shown.map(rankRecord)}</div>:mode === 'comparison' ? <>{!studentColumn&&<DuelPanel rows={shown}/>}<div className={`comparison-scroll-wrap${compScrollHints.left?' has-scroll-left':''}${compScrollHints.right?' has-scroll-right':''}`}><div ref={compScrollRef} className="comparison-scroll" onScroll={syncCompScrollHints} tabIndex={0} aria-label="导师对比，可滚动查看全部内容"><table className={`comparison-table${isDenseComparison?' is-dense':''}`} style={{minWidth:compMinWidth}}>
       {caption && <caption className="sr-only">{caption}</caption>}
-      <colgroup><col style={{width:136}}/>{shown.map((_, i) => <col key={i} style={{minWidth:210}}/>)}</colgroup>
-      <thead><tr><th scope="col">对比项</th>{shown.map((row,i) => <th scope="col" key={i}>{display(row[nameColumn.key],nameColumn)}</th>)}</tr></thead>
+      <colgroup><col style={{width:compLeadCol}}/>{shown.map((_, i) => <col key={i} style={{minWidth:compPersonCol}}/>)}</colgroup>
+      <thead><tr><th scope="col">对比项</th>{shown.map((row,i) => { const colMentor = !studentColumn ? polaris.lookup(row) : null; const label = display(row[nameColumn.key],nameColumn); return <th scope="col" key={i}>{colMentor ? <button type="button" className="table-mentor-link" onClick={() => polaris.openMentor(colMentor)} title={`查看 ${label} 的导师档案`}>{label}</button> : label}</th> })}</tr></thead>
       <tbody>{attributes.map(column => <tr key={column.key}><th scope="row">{columnLabel(column)}</th>{shown.map((row,i) => <td key={i} className={column.numeric ? 'numeric' : ''}>{cell(row,column)}</td>)}</tr>)}</tbody>
-    </table></div></> : mode === 'cards' ? <div className="record-list">{shown.map(recordCard)}</div> : <div className="data-table-scroll" tabIndex={minimum > width ? 0 : undefined} aria-label={minimum > width ? '数据表格，可横向滚动查看全部列' : undefined}>
+    </table></div></div></> : mode === 'cards' ? <div className="record-list">{shown.map(recordCard)}</div> : <div className={`data-table-scroll-wrap${scrollHints.left?' has-scroll-left':''}${scrollHints.right?' has-scroll-right':''}`}><div ref={tableScrollRef} className="data-table-scroll" onScroll={syncScrollHints} tabIndex={minimum > width ? 0 : undefined} aria-label={minimum > width ? '数据表格，可横向滚动查看全部列' : undefined}>
       <table className="result-table" style={{ minWidth: minimum }}>
         {caption && <caption className="sr-only">{caption}</caption>}
         <colgroup>{visible.map(c => <col key={c.key} style={{ width: c === flexible ? undefined : preferredWidth(c) }}/>)}</colgroup>
-        <thead><tr>{visible.map(c => <th key={c.key} className={`${c.numeric?'numeric':''}${c===nameColumn?' identity-cell':''}`} scope="col" aria-sort={sort?.key === c.key ? sort.order === 'asc' ? 'ascending' : 'descending' : 'none'}><button onClick={() => { setSort({ key:c.key,order:sort?.key===c.key&&sort.order==='asc'?'desc':'asc' });setPage(0) }} aria-label={`按${columnLabel(c)}排序`}><span>{columnLabel(c)}</span>{sort?.key===c.key ? sort.order==='asc'?<ArrowUp size={13}/>:<ArrowDown size={13}/>:<ArrowUpDown size={13} className="sort-idle"/>}</button></th>)}</tr></thead>
-        <tbody>{shown.map((row, idx) => <tr key={row.__index ?? (current * size + idx)}>{visible.map(c => <td key={c.key} className={`${c.numeric?'numeric':''}${isMissing(row[c.key])?' missing':''}${c===nameColumn?' identity-cell':''}`} title={c.numeric&&row[c.key]!=null?String(row[c.key]):undefined}>{cell(row,c)}</td>)}</tr>)}</tbody>
+        <thead><tr>{visible.map(c => { const isOrd = c.numeric && ordinalColumn(c); return <th key={c.key} className={`${c.numeric?'numeric':''}${isOrd?' ordinal-cell':''}${c===nameColumn?' identity-cell':''}`} scope="col" aria-sort={sort?.key === c.key ? sort.order === 'asc' ? 'ascending' : 'descending' : 'none'}><button onClick={() => { setSort({ key:c.key,order:sort?.key===c.key&&sort.order==='asc'?'desc':'asc' });setPage(0) }} aria-label={`按${columnLabel(c)}排序`}><span>{columnLabel(c)}</span>{sort?.key===c.key ? sort.order==='asc'?<ArrowUp size={13}/>:<ArrowDown size={13}/>:<ArrowUpDown size={13} className="sort-idle"/>}</button></th> })}</tr></thead>
+        <tbody>{shown.map((row, idx) => { const rowMentorInfo = polaris.lookup(row); return <tr key={row.__index ?? (current * size + idx)}>{visible.map(c => { const isOrd = c.numeric && ordinalColumn(c); return <td key={c.key} className={`${c.numeric?'numeric':''}${isOrd?' ordinal-cell':''}${isMissing(row[c.key])?' missing':''}${c===nameColumn?' identity-cell':''}`} title={c.numeric&&row[c.key]!=null?String(row[c.key]):undefined}>{cell(row,c,rowMentorInfo)}</td> })}</tr> })}</tbody>
       </table>
-    </div>}
-    <div className="table-footer"><span>{streaming ? <span className="streaming-table-badge" role="status"><i aria-hidden="true"/>{expectedRows != null ? `正在流式呈现 ${rows.length} / ${effectiveTotal} 条…` : `正在流式呈现 ${rows.length} 条…`}</span> : <>{query?`${filtered.length} / ${rows.length}`:rows.length} 条记录{mode==='table'&&minimum>width ? ' · 可展开查看完整表格' : ''}</>}</span><div className="table-pagination">{rows.length>pageSize&&<label className="table-page-size"><span className="sr-only">每页记录数</span><select aria-label="每页记录数" value={size} onChange={event=>{setSize(Number(event.target.value));setPage(0)}}>{[...new Set([pageSize,25,50,rows.length])].filter(value=>value<=rows.length||value===pageSize).sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value===rows.length?'全部':`${value} 条 / 页`}</option>)}</select></label>}{pages>1&&<><span>{current*size+1}–{Math.min((current+1)*size,filtered.length)} / {filtered.length}</span><button aria-label="上一页" disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button><button aria-label="下一页" disabled={current===pages-1} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></button></>}</div></div>
+    </div></div>}
+    <div className="table-footer"><span>{streaming ? <span className="streaming-table-badge" role="status"><i aria-hidden="true"/>{expectedRows != null ? `正在流式呈现 ${rows.length} / ${effectiveTotal} 条…` : `正在流式呈现 ${rows.length} 条…`}</span> : mode==='comparison'&&!studentColumn ? <>共对比 {query?`${filtered.length} / ${rows.length}`:rows.length} 位导师{compScrollHints.right ? ' · 可横向滚动查看完整列' : ''}</> : <>{query?`${filtered.length} / ${rows.length}`:rows.length} 条记录{mode==='table'&&(scrollHints.right||minimum>width) ? (expanded ? ' · 可横向滚动查看完整列' : ' · 可横向滚动或展开查看完整列') : ''}</>}</span><div className="table-pagination">{rows.length>pageSize&&<label className="table-page-size"><span className="sr-only">每页记录数</span><select aria-label="每页记录数" value={size} onChange={event=>{setSize(Number(event.target.value));setPage(0)}}>{[...new Set([pageSize,25,50,rows.length])].filter(value=>value<=rows.length||value===pageSize).sort((a,b)=>a-b).map(value=><option key={value} value={value}>{value===rows.length?'全部':`${value} 条 / 页`}</option>)}</select></label>}{pages>1&&<><span>{current*size+1}–{Math.min((current+1)*size,filtered.length)} / {filtered.length}</span><button aria-label="上一页" disabled={current===0} onClick={()=>setPage(current-1)}><ChevronLeft size={16}/></button><button aria-label="下一页" disabled={current===pages-1} onClick={()=>setPage(current+1)}><ChevronRight size={16}/></button></>}</div></div>
     {compareOpen&&<Dialog title="导师对比" className="expanded-table-modal comparison-modal" onClose={()=>setCompareOpen(false)}><div className="expanded-chart-toolbar"><span>{selectedRows.length} 位导师</span><div className="artifact-actions"><ExportMenu variant="compact" label="导出对比报告" ariaLabel="多格式导出导师对比" getPayload={format=>({kind:'comparison',format,mentors:selectedRows.map(mentorSelector),title:'所选导师对比分析报告'})} onSuccess={({filename})=>toast.success(`已导出 ${filename}`)} onError={err=>toast.error(err.message)} /><button className="text-button" onClick={()=>{downloadFile('所选导师对比.csv',csvText({rows:selectedRows,columns:columns.filter(column=>column.key!==ordinal?.key)}),'text/csv;charset=utf-8');if(!isElectronDesktop())toast.success('已导出所选导师对比.csv')}}><Download size={14}/>导出对比 CSV</button></div></div><div className="comparison-modal-body"><DataTable rows={selectedRows} columns={columns.filter(column=>column.key!==ordinal?.key)} caption="所选导师对比" layout="comparison" pageSize={8}/></div></Dialog>}
   </div>
-}
+})

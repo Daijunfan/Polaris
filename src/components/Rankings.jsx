@@ -131,7 +131,7 @@ export default memo(function Rankings({ artifacts, chatId, messageId, onSources 
           hidden={active !== index}
         >
           {views[index].rows.length ? (
-            <Artifact artifact={views[index]} chatId={chatId} messageId={messageId} filtered={Boolean(college)} onSources={onSources} />
+            <Artifact artifact={views[index]} chatId={chatId} messageId={messageId} filtered={Boolean(college)} hideMultiExport onSources={onSources} />
           ) : (
             <div className="table-empty">
               本分类没有该学院的候选。<button onClick={() => setCollege('')}>查看全部学院</button>

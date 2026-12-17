@@ -8,7 +8,7 @@ import {nameVariants} from '../lib/insights.js'
 import {plans,planById} from '../lib/plans.js'
 import {mentorComparisonFields,defaultComparisonFields,fieldLabels,comparisonGoals,mentorFilterFields,contactStatuses} from '../lib/fields.js'
 import {createToolRuntime} from '../lib/tools.js'
-import {publicSource,publicWebUrl} from '../lib/presentation.js'
+import {cleanDirectionText,formatDisciplineText,publicSource,publicWebUrl} from '../lib/presentation.js'
 import {csvText,escapeHtml as escape} from '../lib/formatting.js'
 import {validateWorkbenchAction} from './workbench-tool.js'
 import {reportAnalysis} from './report-analysis.js'
@@ -24,7 +24,21 @@ export function createWorkbench({store,data}){
   const find=key=>peopleByKey.get(key)
   const empty=()=>({items:[],lists:[],comparison:[],fields:defaultComparisonFields,snapshots:[],templates:[],views:[],goal:''})
   let board={...empty(),...store.read('workbench',{})}
-  fs.mkdirSync(path.join(store.dir,'reports'),{recursive:true,mode:0o700})
+  const reportsDir=path.join(store.dir,'reports')
+  fs.mkdirSync(reportsDir,{recursive:true,mode:0o700})
+  function pruneOldReports(maxEntries=120){
+    try{
+      const names=fs.readdirSync(reportsDir).filter(name=>name.endsWith('.json'))
+      if(names.length<=maxEntries)return
+      const files=names.map(name=>{
+        const full=path.join(reportsDir,name)
+        try{return {full,mtimeMs:fs.statSync(full).mtimeMs}}catch{return null}
+      }).filter(Boolean).sort((a,b)=>b.mtimeMs-a.mtimeMs)
+      for(const stale of files.slice(maxEntries)){
+        try{fs.rmSync(stale.full,{force:true})}catch{}
+      }
+    }catch{}
+  }
   // Open-source edition: every capability is available to everyone.
   const membership=()=>({tier:'full',owner:true,experienceTier:null})
   const effective=()=>planById('full')
@@ -57,16 +71,22 @@ export function createWorkbench({store,data}){
     if(!Array.isArray(input)||!input.length||input.some(key=>!mentorComparisonFields.some(field=>field.key===key)))throw new Error('请选择有效的对比维度')
     return [...new Set(input)]
   }
+  const cleanField=(key,value)=>{
+    if(typeof value!=='string')return value??null
+    if(['personal_directions','research_areas','directions'].includes(key))return cleanDirectionText(value)
+    if(['doctoral_evidence','profile_evidence','research_evidence','admissions'].includes(key))return formatDisciplineText(value)||null
+    return value
+  }
   function summary(person){
-    return {key:person.key,name:person.name,college:person.college,group:person.group,professional_title:person.professional_title??null,rating:person.rating,personal_directions:person.personal_directions,research_areas:person.research_areas??null,academic_summary:person.academic_summary??null,directions:person.directions,internship:person.internship,graduation:person.graduation,management:person.management,stipend_text:person.stipend_text,stipend_monthly_min:person.stipend_monthly_min,stipend_monthly_max:person.stipend_monthly_max,can_supervise_doctoral:person.can_supervise_doctoral,student_count:person.student_count,exam_count:person.exam_count,recommended_count:person.recommended_count}
+    return {key:person.key,name:person.name,college:person.college,group:person.group,professional_title:person.professional_title??null,rating:person.rating,personal_directions:cleanDirectionText(person.personal_directions),research_areas:cleanDirectionText(person.research_areas),academic_summary:person.academic_summary??null,directions:cleanDirectionText(person.directions),internship:person.internship,graduation:person.graduation,management:person.management,stipend_text:person.stipend_text,stipend_monthly_min:person.stipend_monthly_min,stipend_monthly_max:person.stipend_monthly_max,can_supervise_doctoral:person.can_supervise_doctoral,student_count:person.student_count,exam_count:person.exam_count,recommended_count:person.recommended_count}
   }
   function record(person,selected=board.fields){
     const item=board.items.find(item=>item.key===person.key)
-    return {...summary(person),...Object.fromEntries(selected.map(key=>[key,person[key]??null])),note:item?.note||'',status:item?.status||'considering',contact_status:contactStatuses[item?.status||'considering'],sources:data.sources.filter(source=>person.source_ids.includes(source.id)).map(publicSource)}
+    return {...summary(person),...Object.fromEntries(selected.map(key=>[key,cleanField(key,person[key])])),note:item?.note||'',status:item?.status||'considering',contact_status:contactStatuses[item?.status||'considering'],sources:data.sources.filter(source=>person.source_ids.includes(source.id)).map(publicSource)}
   }
   function snapshot(){
     const m=membership()
-    return {membership:{...m,effectiveTier:m.experienceTier||m.tier,plans},items:board.items.flatMap(item=>{const person=find(item.key);return person?[{...summary(person),...item}]:[]}),lists:board.lists,comparison:board.comparison.flatMap(key=>find(key)?[record(find(key))]:[]),fields:board.fields,fieldOptions:mentorComparisonFields,snapshots:board.snapshots.map(({rows,...item})=>({...item,count:rows.length})),templates:board.templates,views:board.views,goal:board.goal,filterOptions:mentorFilterFields,colleges:[...new Set([...data.metadata.colleges,...people.flatMap(person=>splitMentorColleges(person.college).map(s=>normalizeCollege(s))).filter(Boolean)])],rosterYear:data.metadata.year,removedKey:board.lastRemoved?.item.key||null}
+    return {membership:{...m,effectiveTier:m.experienceTier||m.tier,plans},items:board.items.flatMap(item=>{const person=find(item.key);return person?[{...summary(person),...item}]:[]}),lists:board.lists,comparison:board.comparison.flatMap(key=>find(key)?[record(find(key))]:[]),fields:board.fields,fieldOptions:mentorComparisonFields,snapshots:board.snapshots.map(({rows,...item})=>({...item,count:rows.length,keys:rows.map(row=>row.key),names:rows.map(row=>row.name)})),templates:board.templates,views:board.views,goal:board.goal,filterOptions:mentorFilterFields,colleges:[...new Set([...data.metadata.colleges,...people.flatMap(person=>splitMentorColleges(person.college).map(s=>normalizeCollege(s))).filter(Boolean)])],rosterYear:data.metadata.year,removedKey:board.lastRemoved?.item.key||null}
   }
   function setExperience(){return snapshot()}
   function addItems(inputs){
@@ -189,10 +209,16 @@ export function createWorkbench({store,data}){
     if(typeof input!=='string'||!input.trim()||input.trim().length>80)throw new Error('名称需为1–80字')
     return input.trim()
   }
-  function addList(name){const validName=title(name);return commitBoard(next=>{next.lists.push({id:randomUUID(),name:validName,keys:[]})})}
+  function addList(name){
+    const validName=title(name)
+    if(board.lists.some(list=>list.name.trim()===validName))throw new Error('已存在同名清单，请换一个名称')
+    return commitBoard(next=>{next.lists.push({id:randomUUID(),name:validName,keys:[]})})
+  }
   function updateList(id,input){
+    if(!input||typeof input!=='object')throw new Error('请提供清单名称或导师列表')
     if(!board.lists.some(list=>list.id===id))throw new Error('清单不存在')
     const nextName=input.name!==undefined?title(input.name):undefined
+    if(nextName!==undefined&&board.lists.some(list=>list.id!==id&&list.name.trim()===nextName))throw new Error('已存在同名清单，请换一个名称')
     let nextKeys
     if(input.keys!==undefined){
       nextKeys=keys(input.keys)
@@ -310,7 +336,7 @@ export function createWorkbench({store,data}){
       const sources=data.sources.filter(source=>rows.some(row=>row.source_ids.includes(source.id)))
       const ref=runtime.acceptInput({rows,columns,sources,row_source_ids:rows.map(row=>row.source_ids),total:rows.length})
       const validComparison=board.comparison.map(key=>find(key)).filter(Boolean)
-      return {ref,rows,columns,total,returned:rows.length,offset,next_offset:offset+rows.length<total?offset+rows.length:null,sources,scope,comparison:{count:validComparison.length,mentors:validComparison.map(person=>({name:person.name,college:person.college})),goal:board.goal,fields:board.fields},notes:['ref只包含本页实际返回的导师；total是所选范围总人数，完整统计应先提高limit获取完整列表。'],lists:board.lists.map(list=>({name:list.name,count:list.keys.length})),snapshots:board.snapshots.map(({rows,...item})=>({...item,count:rows.length})),templates:board.templates,views:board.views,membership:{name:effective().name,analysisLevel:effective().level}}
+      return {ref,rows,columns,total,returned:rows.length,offset,next_offset:offset+rows.length<total?offset+rows.length:null,sources,scope,comparison:{count:validComparison.length,mentors:validComparison.map(person=>({name:person.name,college:person.college})),goal:board.goal,fields:board.fields},notes:['ref只包含本页实际返回的导师；total是所选范围总人数，完整统计应先提高limit获取完整列表。'],lists:board.lists.map(list=>({name:list.name,count:list.keys.length})),snapshots:board.snapshots.map(({rows,...item})=>({...item,count:rows.length,keys:rows.map(row=>row.key),names:rows.map(row=>row.name)})),templates:board.templates,views:board.views,membership:{name:effective().name,analysisLevel:effective().level}}
     }
     if(['save','remove','compare','note'].includes(input.action)&&!selected.length)throw new Error('请选择实际导师，或提供导师查询ref')
     if(input.action==='save'){
@@ -365,7 +391,7 @@ export function createWorkbench({store,data}){
       const format=input.format||'html',result=report(format,undefined,{name:input.name,fields:input.fields,mentors:selectors,scope:input.scope,includeNotes:input.include_notes})
       const id=randomUUID(),name=(input.name||'导师对比报告').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_')+'.'+result.extension
       file={id,name,format:result.extension,depth:effective().focus,count:result.count,createdAt:new Date().toISOString()}
-      store.write('reports/'+id,{...file,...result});message='已生成'+file.count+'位导师的对比报告。'
+      store.write('reports/'+id,{...file,...result});pruneOldReports();message='已生成'+file.count+'位导师的对比报告。'
     }else if(input.action==='undo'){
       if(!board.lastRemoved)throw new Error('没有可撤销的移除操作')
       const undoCount=Array.isArray(board.lastRemoved.batch)?board.lastRemoved.batch.length:1

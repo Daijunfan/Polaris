@@ -12,9 +12,12 @@ label {
 
 @media (max-width: 760px) and (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  select,
   textarea {
     font-size: 16px !important;
+  }
+  select {
+    font-size: 14px;
+    padding-right: 26px;
   }
 }
 
@@ -65,6 +68,34 @@ label {
     scroll-snap-align: start;
   }
 
+  .dossier-step-btn {
+    width: 36px !important;
+    height: 36px !important;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 8px !important;
+  }
+
+  .dossier-copy-email {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .composer-queue-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 0 9px;
+  }
+
+  .composer-queue-clear {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+}
+
+@media (max-width: 960px) {
   .workspace-lists {
     scroll-snap-type: x proximity;
     scrollbar-width: none;

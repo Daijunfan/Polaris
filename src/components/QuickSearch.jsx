@@ -26,9 +26,17 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   const [openCategory,setOpenCategory]=useState(null)
   const [activeIndex,setActiveIndex]=useState(0)
   const [limitCount,setLimitCount]=useState(20)
-  const inputRef=useRef(null),listRef=useRef(null),mountedRef=useRef(false)
-  useEffect(()=>{if(active)inputRef.current?.focus({preventScroll:true})},[active])
+  const inputRef=useRef(null),listRef=useRef(null),mountedRef=useRef(false),filterAreaRef=useRef(null),keyboardNavRef=useRef(false)
+  useEffect(()=>{if(active && (typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(pointer: fine)').matches))inputRef.current?.focus({preventScroll:true})},[active])
   useEffect(()=>{if(focusSignal>0&&active){inputRef.current?.focus({preventScroll:true});inputRef.current?.select?.()}},[focusSignal,active])
+  useEffect(()=>{
+    if(!openCategory)return
+    const onPointerDown=e=>{if(filterAreaRef.current&&!filterAreaRef.current.contains(e.target))setOpenCategory(null)}
+    const onEsc=e=>{if(e.key==='Escape')setOpenCategory(null)}
+    document.addEventListener('pointerdown',onPointerDown)
+    document.addEventListener('keydown',onEsc)
+    return()=>{document.removeEventListener('pointerdown',onPointerDown);document.removeEventListener('keydown',onEsc)}
+  },[openCategory])
   useEffect(()=>{saveQuickSearchSessionFilters({selectedColleges,selectedFilters,directionMode})},[selectedColleges,selectedFilters,directionMode])
 
   const allMentors=useMemo(()=>Object.values(polaris.insights||{}),[polaris.insights])
@@ -114,7 +122,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
 
   const hasAnyCriteria=Boolean(query.trim()||activeFilterItems.length)
   const activeGroup=MENTOR_FILTER_GROUPS.find(g=>g.id===openCategory)
-  const activeHotIds=useMemo(()=>activeGroup?HOT_FILTER_IDS.filter(id=>!activeGroup.filters.some(f=>f.id===id)):HOT_FILTER_IDS,[activeGroup])
+  const activeHotIds=HOT_FILTER_IDS
 
   function openDossier(item,idx=safeIndex){
     if(!item)return
@@ -134,17 +142,20 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   function onKeyDown(event){
     if(isImeComposing(event))return
     if(event.key==='Escape'){
+      if(openCategory){event.preventDefault();setOpenCategory(null);return}
       if(query){event.preventDefault();setQuery('')}
       return
     }
     if(!results.length)return
     if(event.key==='ArrowDown'){
       event.preventDefault()
+      keyboardNavRef.current=true
       const next=(safeIndex+1)%results.length
       setActiveIndex(next)
       listRef.current?.querySelectorAll('[data-qs-item]')[next]?.scrollIntoView({block:'nearest'})
     }else if(event.key==='ArrowUp'){
       event.preventDefault()
+      keyboardNavRef.current=true
       const next=(safeIndex-1+results.length)%results.length
       setActiveIndex(next)
       listRef.current?.querySelectorAll('[data-qs-item]')[next]?.scrollIntoView({block:'nearest'})
@@ -180,10 +191,10 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
       <h2 id="mentors-page-title">查看导师</h2>
       {headerActions}
     </header>
-    <div className="qs-top-shell">
+    <div className="qs-top-shell" ref={filterAreaRef}>
       <div className="quick-search-box">
         <Search size={16} aria-hidden="true"/>
-        <input ref={inputRef} aria-label="搜索导师姓名、方向或关键词" placeholder="搜索导师姓名（支持同音姓）、学生姓名、研究方向或课题组…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={onKeyDown}/>
+        <input ref={inputRef} aria-label="搜索导师姓名、方向或关键词" placeholder="搜索导师姓名、方向或关键词…" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={onKeyDown}/>
         {query&&<button type="button" className="icon-button qs-clear" aria-label="清空搜索词" onClick={()=>{setQuery('');inputRef.current?.focus()}}><X size={15}/></button>}
       </div>
 
@@ -265,19 +276,19 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
     {results[safeIndex]&&<span className="sr-only" aria-live="polite">当前选中：{results[safeIndex].name}，{results[safeIndex].college}，第 {safeIndex+1} 位，共 {totalMatches} 位</span>}
     {polaris.loading&&!allMentors.length?<QuickSearchSkeleton/>:polaris.error&&!allMentors.length?<div className="quick-search-empty"><p role="alert">{polaris.error}</p><button type="button" className="secondary-button" onClick={polaris.reload}>重试加载</button></div>:!results.length?<div className="quick-search-empty">
       <Sparkles size={24}/>
-      <p>没有同时满足当前{activeFilterItems.length?` ${activeFilterItems.length} 项筛选条件`:''}{query.trim()?`${activeFilterItems.length?'与':''}关键词“${query.trim()}”`:''}的导师。</p>
+      <p title={query.trim().length>40?query.trim():undefined}>没有同时满足当前{activeFilterItems.length?` ${activeFilterItems.length} 项筛选条件`:''}{query.trim()?`${activeFilterItems.length?'与':''}关键词“${query.trim().length>40?query.trim().slice(0,40)+'…':query.trim()}”`:''}的导师。</p>
       <div className="qs-empty-actions">
         {orFallbackCount>0&&<button type="button" className="secondary-button" onClick={()=>setDirectionMode('or')}>切换为满足任一研究方向（共 {orFallbackCount} 位）</button>}
         {hasAnyCriteria&&<button type="button" className="secondary-button" onClick={()=>{setQuery('');clearAllFilters()}}>清空全部筛选与搜索词</button>}
       </div>
-    </div>:<ul className="quick-search-list" ref={listRef} aria-label="导师速查结果">
+    </div>:<ul className="quick-search-list" ref={listRef} aria-label="导师速查结果" onPointerMove={()=>{keyboardNavRef.current=false}}>
       {results.map((item,idx)=>{
         const match=polaris.match(item)
         const saved=savedKeys.has(item.key)
         const bad=item.flags?.some(f=>f.tone==='bad')
         const qTerms=deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
         const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>(qTerms.length===1||term.length>=2)&&name.toLowerCase().includes(term))):[]
-        return <li key={item.key} data-qs-item className={'qs-item'+(idx===safeIndex?' active':'')} onPointerEnter={()=>setActiveIndex(idx)}>
+        return <li key={item.key} data-qs-item className={'qs-item'+(idx===safeIndex?' active':'')} onPointerEnter={()=>{if(!keyboardNavRef.current)setActiveIndex(idx)}}>
           <button type="button" className="qs-item-main" aria-current={idx===safeIndex?'true':undefined} onClick={()=>openDossier(item,idx)}>
             <Avatar name={item.name} size={40} tone={bad?'risk':undefined}/>
             <div className="qs-item-body">
@@ -303,6 +314,6 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
       })}
       {totalMatches>results.length&&<li className="qs-more-row"><button type="button" className="secondary-button qs-more-btn" onClick={()=>setLimitCount(c=>c+32)}>显示更多匹配导师（余 {totalMatches-results.length} 位）</button></li>}
     </ul>}
-    <footer className="qs-kbd-legend" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开档案</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> 向北极星提问</span></footer>
+    {results.length>0&&<footer className="qs-kbd-legend" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开档案</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> 向北极星提问</span></footer>}
   </section>
 })

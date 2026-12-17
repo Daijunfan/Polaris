@@ -375,8 +375,34 @@ export function updateIncrementalGfmTable(prev, source) {
   }
 }
 
+function stripStrayDetailsHtml(text) {
+  if (!text || !/<\/?(?:details|summary)\b/i.test(text)) return text || ''
+  const parts = String(text).split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)
+  return parts
+    .map((part, idx) =>
+      idx % 2 === 1
+        ? part
+        : part
+            .replace(/<details\b[^>]*>\s*<summary\b[^>]*>[\s\S]*?<\/summary>\s*<\/details>/gi, '')
+            .replace(/<\/?(?:details|summary)\b[^>]*>/gi, '')
+            .replace(/\n{3,}/g, '\n\n'),
+    )
+    .join('')
+}
+
 function linkifyCitations(text) {
-  return text ? text.replace(/\[S(\d+)\](?!\()/g, '[S$1](#source-S$1)') : ''
+  const cleaned = stripStrayDetailsHtml(text)
+  if (!cleaned) return ''
+  const parts = cleaned.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g)
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) return part
+    return part
+      .replace(/\[S(\d+)\](?!\()/g, '[S$1](#source-S$1)')
+      .replace(/(?<![!\]\w])\[(\d{1,4})\](?![(\[:\w])/g, (m, num) => {
+        const n = Number(num)
+        return n >= 1 && n <= 2000 ? `[S${num}](#source-S${num})` : m
+      })
+  }).join('')
 }
 
 function finalizeStreamingCache(raw, blocks, existingFrozen, existingTailStart, preserveFilenames, preserveKey) {

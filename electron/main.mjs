@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, session, shell } from 'electron'
+import { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -8,6 +8,8 @@ import { APP_NAME } from '../lib/brand.js'
 import { sanitizeFilename } from '../lib/formatting.js'
 import { startServer } from '../server/index.mjs'
 import { dataDirHash } from '../server/store.js'
+import { createDesktopUpdater } from './updater.mjs'
+import { isTrustedUpdateUrl } from '../lib/updater.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const preloadPath = path.join(__dirname, 'preload.cjs')
@@ -20,6 +22,7 @@ let serverHandle = null
 let serverAddress = ''
 let quittingCleanly = false
 let downloadHookRegistered = false
+let updater = null
 const allowedDownloadPaths = new Set()
 const SAFE_LOCAL_EXPORT_URL_RE = /^\/api\/(?:exports|workbench\/reports)\/([\w-]+)$/
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -149,14 +152,48 @@ function setupMenu() {
       }
     },
   }
+  const checkUpdateItem = {
+    label: '检查更新…',
+    click: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('polaris:open-updates')
+      }
+      void updater?.check({ silent: false })
+    },
+  }
+  const newChatItem = {
+    label: '新建对话',
+    accelerator: 'CmdOrCtrl+N',
+    click: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('polaris:new-chat')
+      }
+    },
+  }
+  const editMenu = {
+    label: '编辑',
+    submenu: [
+      { role: 'undo', label: '撤销' },
+      { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' },
+      { role: 'copy', label: '复制' },
+      { role: 'paste', label: '粘贴' },
+      ...(isMac ? [{ role: 'pasteAndMatchStyle', label: '粘贴并匹配样式' }] : []),
+      { role: 'selectAll', label: '全选' },
+    ],
+  }
   const template = [
     ...(isMac
       ? [{
           label: 'Polaris',
           submenu: [
             { role: 'about', label: `关于 ${APP_NAME} Polaris` },
+            checkUpdateItem,
             { type: 'separator' },
+            newChatItem,
             openSettingsItem,
+            checkUpdateItem,
             { type: 'separator' },
             { role: 'services' },
             { type: 'separator' },
@@ -170,12 +207,14 @@ function setupMenu() {
       : [{
           label: '文件',
           submenu: [
+            newChatItem,
             openSettingsItem,
+            checkUpdateItem,
             { type: 'separator' },
             { role: 'quit', label: '退出' },
           ],
         }]),
-    { role: 'editMenu', label: '编辑' },
+    editMenu,
     {
       label: '视图',
       submenu: [
@@ -291,30 +330,35 @@ async function bootEmbeddedServer({ preferOwn = false } = {}) {
   throw lastError || new Error('无法启动本地北极星服务')
 }
 
-async function loadMainWindowWithRetry(win) {
+async function loadMainWindowWithRetry(win, { onStart, onEnd } = {}) {
   let lastError = null
-  for (let attempt = 0; attempt < 6; attempt++) {
-    if (win.isDestroyed()) return
-    try {
-      await win.loadURL(serverAddress)
-      logDesktop('loadURL succeeded', `${serverAddress} (attempt ${attempt + 1})`)
-      return
-    } catch (error) {
+  onStart?.()
+  try {
+    for (let attempt = 0; attempt < 6; attempt++) {
       if (win.isDestroyed()) return
-      // ERR_ABORTED (-3) happens on harmless navigation superseding (e.g. reload/redirect).
-      if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return
-      lastError = error
-      logDesktop('loadURL failed', `attempt=${attempt + 1} code=${error?.code || ''} msg=${error?.message || error}`)
-      if (serverHandle?.reused) {
-        try {
-          serverHandle = await bootEmbeddedServer({ preferOwn: true })
-          serverAddress = serverHandle.address
-        } catch (rebootErr) {
-          logDesktop('reboot after reused server failure failed', String(rebootErr?.message || rebootErr))
+      try {
+        await win.loadURL(serverAddress)
+        logDesktop('loadURL succeeded', `${serverAddress} (attempt ${attempt + 1})`)
+        return
+      } catch (error) {
+        if (win.isDestroyed()) return
+        // ERR_ABORTED (-3) happens on harmless navigation superseding (e.g. reload/redirect).
+        if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return
+        lastError = error
+        logDesktop('loadURL failed', `attempt=${attempt + 1} code=${error?.code || ''} msg=${error?.message || error}`)
+        if (serverHandle?.reused) {
+          try {
+            serverHandle = await bootEmbeddedServer({ preferOwn: true })
+            serverAddress = serverHandle.address
+          } catch (rebootErr) {
+            logDesktop('reboot after reused server failure failed', String(rebootErr?.message || rebootErr))
+          }
         }
+        await sleep(350 * (attempt + 1))
       }
-      await sleep(350 * (attempt + 1))
     }
+  } finally {
+    onEnd?.()
   }
   if (win.isDestroyed()) return
   const detail = String(lastError?.message || lastError || '无法加载本地界面')
@@ -334,26 +378,55 @@ async function loadMainWindowWithRetry(win) {
         serverAddress = serverHandle.address
       }
     } catch {}
-    await loadMainWindowWithRetry(win)
+    await loadMainWindowWithRetry(win, { onStart, onEnd })
   } else if (!win.isDestroyed()) {
     app.quit()
   }
 }
 
+function loadWindowBounds() {
+  try {
+    const raw = fs.readFileSync(path.join(app.getPath('userData'), 'window-bounds.json'), 'utf8')
+    const saved = JSON.parse(raw)
+    if (!Number.isFinite(saved?.width) || !Number.isFinite(saved?.height)) return null
+    const displays = screen.getAllDisplays()
+    const visible = displays.some(d => {
+      const b = d.workArea
+      return saved.x + 80 >= b.x && saved.x <= b.x + b.width - 80 && saved.y >= b.y - 20 && saved.y <= b.y + b.height - 80
+    })
+    return visible ? saved : { width: saved.width, height: saved.height, maximized: Boolean(saved.maximized) }
+  } catch {
+    return null
+  }
+}
+
+function saveWindowBounds(win) {
+  if (!win || win.isDestroyed()) return
+  try {
+    const maximized = win.isMaximized()
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds()
+    fs.writeFileSync(path.join(app.getPath('userData'), 'window-bounds.json'), JSON.stringify({ ...bounds, maximized }), 'utf8')
+  } catch {}
+}
+
 function createMainWindow() {
   const workArea = screen.getPrimaryDisplay()?.workAreaSize || { width: 1440, height: 900 }
-  const width = Math.min(1360, Math.max(640, workArea.width - 32))
-  const height = Math.min(880, Math.max(520, workArea.height - 32))
+  const defaultWidth = Math.min(1360, Math.max(640, workArea.width - 32))
+  const defaultHeight = Math.min(880, Math.max(520, workArea.height - 32))
   const minWidth = Math.min(760, Math.max(560, workArea.width))
   const minHeight = Math.min(560, Math.max(460, workArea.height))
+  const savedBounds = loadWindowBounds()
+  const width = Math.max(minWidth, Math.min(workArea.width, savedBounds?.width || defaultWidth))
+  const height = Math.max(minHeight, Math.min(workArea.height, savedBounds?.height || defaultHeight))
 
   const win = new BrowserWindow({
     title: `${APP_NAME} Polaris`,
     width,
     height,
+    ...(Number.isFinite(savedBounds?.x) && Number.isFinite(savedBounds?.y) ? { x: savedBounds.x, y: savedBounds.y } : {}),
     minWidth,
     minHeight,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#f8fafc',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#090b16' : '#f3f6ff',
     show: false,
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
@@ -362,6 +435,47 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
     },
+  })
+  if (savedBounds?.maximized) win.maximize()
+  let boundsTimer = null
+  const scheduleSaveBounds = () => {
+    clearTimeout(boundsTimer)
+    boundsTimer = setTimeout(() => saveWindowBounds(win), 300)
+  }
+  win.on('resize', scheduleSaveBounds)
+  win.on('move', scheduleSaveBounds)
+  win.on('close', () => { clearTimeout(boundsTimer); saveWindowBounds(win) })
+
+  // Native right-click context menu for Copy / Cut / Paste / Select All / Link open
+  win.webContents.on('context-menu', (_event, params) => {
+    const items = []
+    if (params.isEditable) {
+      items.push(
+        { role: 'undo', label: '撤销', enabled: params.editFlags.canUndo },
+        { role: 'redo', label: '重做', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+        { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+        { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll },
+      )
+    } else {
+      if (params.selectionText?.trim()) {
+        items.push({ role: 'copy', label: '复制' })
+      }
+      if (params.linkURL && /^(?:https?|mailto):/i.test(params.linkURL) && !params.linkURL.startsWith(serverAddress)) {
+        if (items.length) items.push({ type: 'separator' })
+        items.push(
+          { label: '在默认浏览器中打开链接', click: () => shell.openExternal(params.linkURL).catch(() => {}) },
+          { label: '复制链接地址', click: () => clipboard.writeText(params.linkURL) },
+        )
+      }
+      if (params.selectionText?.trim()) {
+        items.push({ type: 'separator' }, { role: 'selectAll', label: '全选' })
+      }
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win })
   })
 
   let shown = false
@@ -395,28 +509,53 @@ function createMainWindow() {
     }
   })
 
+  let initialLoading = false
+  let failReloads = 0
+  let failReloadTimer = null
+  const clearFailReloadTimer = () => {
+    if (failReloadTimer) {
+      clearTimeout(failReloadTimer)
+      failReloadTimer = null
+    }
+  }
+
   win.on('closed', () => {
     if (revealTimer) {
       clearTimeout(revealTimer)
       revealTimer = null
     }
+    clearFailReloadTimer()
     if (mainWindow === win) mainWindow = null
   })
 
-  let failReloads = 0
+  win.webContents.on('did-finish-load', () => {
+    failReloads = 0
+    clearFailReloadTimer()
+  })
+
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-    if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed() || initialLoading) return
     logDesktop('did-fail-load', `code=${errorCode} desc=${errorDescription} url=${validatedURL}`)
     if (failReloads < 3 && serverAddress) {
       failReloads += 1
-      setTimeout(() => {
-        if (!win.isDestroyed()) win.loadURL(serverAddress).catch(() => {})
+      clearFailReloadTimer()
+      failReloadTimer = setTimeout(() => {
+        failReloadTimer = null
+        if (!win.isDestroyed() && !initialLoading) win.loadURL(serverAddress).catch(() => {})
       }, 400 * failReloads)
     }
   })
 
   mainWindow = win
-  void loadMainWindowWithRetry(win)
+  void loadMainWindowWithRetry(win, {
+    onStart: () => {
+      initialLoading = true
+      clearFailReloadTimer()
+    },
+    onEnd: () => {
+      initialLoading = false
+    },
+  })
   return win
 }
 
@@ -443,7 +582,7 @@ ipcMain.handle('polaris:open-export', async (_event, payload = {}) => {
   if (!match) return { ok: false, error: '不支持打开该文件路径' }
   const exportId = match[1]
   try {
-    const response = await fetch(`${serverAddress}${url}`, { signal: AbortSignal.timeout(15000) })
+    const response = await fetch(`${serverAddress}${url}`, { signal: AbortSignal.timeout(45000) })
     if (!response.ok) {
       const errBody = await response.json().catch(() => null)
       return { ok: false, error: errBody?.error || '文件暂时无法打开，请重试' }
@@ -482,6 +621,18 @@ ipcMain.handle('polaris:open-export', async (_event, payload = {}) => {
   }
 })
 
+ipcMain.handle('polaris:update-state', () => updater?.getState() || null)
+ipcMain.handle('polaris:update-check', () => updater?.check({ silent: false }) || null)
+ipcMain.handle('polaris:update-apply', () => updater?.apply() || null)
+ipcMain.handle('polaris:update-prefs', (_event, prefs) => updater?.savePrefs(prefs || {}) || null)
+ipcMain.handle('polaris:open-external', async (_event, url) => {
+  if (typeof url !== 'string' || !isTrustedUpdateUrl(url, { allowLocalhost: Boolean(process.env.POLARIS_UPDATE_FEED_URL) })) {
+    return false
+  }
+  await shell.openExternal(url)
+  return true
+})
+
 if (gotLock) {
   app.whenReady().then(async () => {
     try {
@@ -489,12 +640,19 @@ if (gotLock) {
       await session.defaultSession.setProxy({ mode: 'direct' }).catch(() => {})
       // Clear stale HTTP cache across app upgrades so hashed JS chunks never mismatch cached index.html.
       await session.defaultSession.clearCache().catch(() => {})
+      updater = createDesktopUpdater({
+        app,
+        getMainWindow: () => mainWindow,
+        logDesktop,
+      })
+      globalThis.__polarisDesktopUpdater = updater
       setupMenu()
       setupDownloads()
       void pruneOpenCacheDir()
       serverHandle = await bootEmbeddedServer()
       serverAddress = serverHandle.address
       createMainWindow()
+      updater.start()
     } catch (error) {
       logDesktop('startup fatal error', String(error?.stack || error?.message || error))
       dialog.showErrorBox('北极星 Polaris 启动失败', String(error?.message || error || '未知错误'))
@@ -503,7 +661,7 @@ if (gotLock) {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && serverAddress) {
+    if ((!mainWindow || mainWindow.isDestroyed()) && serverAddress) {
       createMainWindow()
     } else if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
@@ -519,6 +677,7 @@ if (gotLock) {
   })
 
   app.on('before-quit', event => {
+    updater?.stop()
     if (serverHandle && !quittingCleanly) {
       event.preventDefault()
       quittingCleanly = true

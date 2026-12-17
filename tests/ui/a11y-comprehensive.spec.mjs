@@ -169,6 +169,11 @@ test('全局快捷键、表格排序 aria-sort、图表键盘导航及剪贴板�
         },
       },
     })
+    const origExec = document.execCommand?.bind(document)
+    document.execCommand = (cmd, ...rest) => {
+      if (cmd === 'copy' && window.__clipboardFail) return false
+      return origExec ? origExec(cmd, ...rest) : false
+    }
   })
 
   await page.goto('/')

@@ -52,7 +52,7 @@ export function deliveryMessages(chat,assistant,plan,personalConditions=[],evide
   const selected=recommendations.flatMap(view=>view.rows.map(row=>({name:row.name||row.mentor_name,college:row.college})))
   const conditions=selectedOnly?personalConditions.filter(note=>selected.some(row=>row.name===note.name&&row.college===note.college)):personalConditions
   const summarized=selectedOnly&&recommendations.length===tables.length&&recommendations.every(view=>view.columns.some(column=>column.key==='assistant_note'))
-  const selectionPolicy='\n每条事实引用其所在行source_ids或personal_conditions.source_ids中的实际来源编号。'+(selectedOnly?'\n本轮只交付selected_mentors中的入选导师及相关条件，图表已完整展示名单。概括选择差别，不介绍未入选对象、排除理由或筛选经过。':'')+(tables.length?'\n同一份表格由界面展示一次，已有图表之外的问题用文字回答。':'')
+  const selectionPolicy='\n每条事实引用其所在行source_ids或personal_conditions.source_ids中的实际来源编号。'+(selectedOnly?'\n本轮只交付selected_mentors中的入选导师及相关条件，图表已完整展示名单。概括选择差别，不介绍未入选对象、排除理由或筛选经过。':'')+(tables.length?'\n同一份表格由界面展示一次，且所有推荐卡片、对比表与图表都渲染在本段正文上方；提及它们时请写“见上方名单/表格/图表”，不要写“见下表”“如下表”或“见下方表格/图表”。已有图表之外的问题用文字回答。':'')+'\n严禁输出 <details>、<summary> 等任何原始 HTML 标签。'
   const exportPolicy=generatedFiles.length
     ? '\n本轮系统已真实生成 generated_files 中的文件，界面会在本条答复下方直接展示文件卡片（支持双击卡片直接打开，或点击“打开/下载”）。务必直接简短确认已生成的文件名、格式与包含范围（可点出主要包含对象），提醒用户双击卡片可直接打开或点击下载；严禁声称无法生成、无法导出、不支持导出或没有导出功能，也不要为了替代文件而手写重复或空白的 Markdown 表格。'
     : operations.some(op=>op.action==='export_file'&&op.status==='error')
@@ -76,7 +76,7 @@ const EXCLUDED_HEADING_PREFIX_RE = /^\s*(?:#{1,6}\s*|[-*+]\s+)?(?:\*\*)?(?:未(?
 const BULLET_LINE_RE = /^\s*[-*+]\s+/u
 const BULLET_COLON_RE = /^\s*[-*+]\s*(?:\*\*)?[^：:\n]{1,16}(?:\*\*)?[：:]/u
 const BARE_BOLD_BULLET_RE = /^\s*[-*+]\s+\*\*[^*\n]+\*\*\s*$/u
-const UNSAFE_PROTOCOL_RE = /(?:<)?[｜|]{1,2}DSML|<[｜|]{0,2}(?:DSML)?|\{\{|```|https?:\/\/|file:\/\/|\/(?:Users|home|tmp|var|private|workspace|api)\//i
+const UNSAFE_PROTOCOL_RE = /(?:<)?[｜|]{1,2}DSML|<[｜|]{0,2}(?:DSML)?|<\/?(?:details|summary|div|span|section|article|table|thead|tbody|tr|th|td|br|hr|p)\b|\{\{|```|https?:\/\/|file:\/\/|\/(?:Users|home|tmp|var|private|workspace|api)\//i
 const SAFE_PUBLIC_LINK_RE = /\[[^\]]+\]\(https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|\)|$))[^)\s]+\)/gi
 const HOLD_LEAD_CHAR_RE = /^[以上如若仅自建需请未尚真准仍联推综优排向咨无暂非并随附维模按]/u
 const STANDALONE_TABLE_HEADER_STEM_RE = /^(?:序号|推荐序|排名|名次|导师(?:姓名)?|姓名|学生(?:姓名)?|学院|院系|专业|方向|研究方向|评分|维度|指标|项目|对比项|类别|名称|字段)\s*$/u
@@ -154,7 +154,7 @@ function isDefinitelyNonTablePartial(partial) {
   return false
 }
 
-function safeInlineCutoff(segment, { completedLine = false } = {}) {
+function safeInlineCutoff(segment, { completedLine = false, hasTables = false } = {}) {
   let cut = segment.length
   if (!cut) return 0
 
@@ -199,7 +199,8 @@ function safeInlineCutoff(segment, { completedLine = false } = {}) {
     }
   }
 
-  // Backtrack before clause-level cleaning stems that could be stripped when more tokens arrive.
+  // Backtrack before clause-level cleaning stems, contrast clauses that may be stripped by cleanAnswerText,
+  // or downward table pointers that could be rewritten when more tokens arrive.
   if (!completedLine) {
     const windowStart = Math.max(0, cut - 22)
     const windowText = segment.slice(windowStart, cut)
@@ -208,13 +209,37 @@ function safeInlineCutoff(segment, { completedLine = false } = {}) {
     if (riskMatch) {
       cut = Math.min(cut, windowStart + riskMatch.index)
     }
+    // Hold an unfinished contrast clause (e.g. "，但记录未单独列出...") until its clause ends or exceeds 28 chars,
+    // so cleanAnswerText stripping the clause never strands a dangling "，但" or "，但记" in already-flushed text.
+    const livePrefix = segment.slice(0, cut)
+    const lastClauseSep = Math.max(
+      livePrefix.lastIndexOf('，'),
+      livePrefix.lastIndexOf(','),
+      livePrefix.lastIndexOf('；'),
+      livePrefix.lastIndexOf(';'),
+    )
+    if (lastClauseSep >= 0) {
+      const clauseTail = livePrefix.slice(lastClauseSep + 1).trimStart()
+      if (/^(?:但是?|不过|然而|只是|而|且|另外|此外)/.test(clauseTail) && clauseTail.length <= 28) {
+        cut = Math.min(cut, lastClauseSep)
+      }
+    }
+    if (hasTables) {
+      const dirStart = Math.max(0, cut - 10)
+      const dirMatch = segment.slice(dirStart, cut).match(/(?:见下|如下|见下方|下方|下表)[^\n。！？；;，,]{0,8}$/)
+      if (dirMatch) {
+        cut = Math.min(cut, dirStart + dirMatch.index)
+      }
+    }
   }
 
-  // On a live streaming line, avoid splitting mid-identifier or trailing dangling syntax.
+  // On a live streaming line, avoid splitting mid-identifier, trailing dangling syntax, or hanging conjunctions
+  // before a clause that might be stripped by cleanAnswerText (e.g. "南国顺居全院第 1，但" + stripped clause).
   // Balanced closing Markdown delimiters (**...**, *...*, `...`) are already verified above, so preserve them.
   let safe = segment.slice(0, cut)
   if (!completedLine) {
     safe = safe.replace(/[A-Za-z0-9_./:@#\\~-]+$/u, '')
+    safe = safe.replace(/(?:[，,；;：:]\s*)?(?:但是?|不过|然而|只是|而且|并且|且|而|并|同时|另外|此外)\s*$/u, '')
     safe = safe.replace(/[，,；;：:、\s（(《“"‘'—\-#\[<｜{]+$/u, '')
     // Only trim trailing * or ` if NOT closing a balanced emphasis/code span.
     while (/(?:\*\*|\*|`)$/.test(safe)) {
@@ -318,7 +343,7 @@ function advanceSafeRemainder(remainder, fullText, startOffset, hasTables = fals
     }
     if (UNSAFE_PROTOCOL_RE.test(maskSafePublicLinks(line))) {
       // Allow safe prefix before an incomplete link/protocol marker to flush without blocking completed public links.
-      const safeLen = safeInlineCutoff(line, { completedLine: !isLast })
+      const safeLen = safeInlineCutoff(line, { completedLine: !isLast, hasTables })
       if (safeLen > 0) end = Math.max(end, offset + safeLen)
       break
     }
@@ -329,7 +354,7 @@ function advanceSafeRemainder(remainder, fullText, startOffset, hasTables = fals
         end = offset
         continue
       }
-      const safeLen = safeInlineCutoff(line, { completedLine: true })
+      const safeLen = safeInlineCutoff(line, { completedLine: true, hasTables })
       if (safeLen === trimmedLine.length && safeLen > 0) {
         offset += line.length + 1
         end = offset
@@ -352,7 +377,7 @@ function advanceSafeRemainder(remainder, fullText, startOffset, hasTables = fals
     if (strippedLead.length < 2 || (strippedLead.length < 4 && HOLD_LEAD_CHAR_RE.test(strippedLead))) {
       break
     }
-    const safeLen = safeInlineCutoff(line)
+    const safeLen = safeInlineCutoff(line, { hasTables })
     if (safeLen > 0) {
       end = Math.max(end, offset + safeLen)
     }

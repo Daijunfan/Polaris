@@ -19,6 +19,18 @@ export function useGlobalShortcuts(handlers) {
         if (e.repeat) return
         e.preventDefault()
         h.onOpenQuickSearch()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey && !e.altKey) {
+        if (e.repeat || openDialog) return
+        e.preventDefault()
+        h.onNewChat?.()
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b' && !e.shiftKey && !e.altKey) {
+        if (e.repeat || openDialog) return
+        e.preventDefault()
+        h.onToggleSidebar?.()
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ',' && !e.shiftKey && !e.altKey) {
+        if (e.repeat) return
+        e.preventDefault()
+        h.onOpenSettings?.()
       } else if ((e.metaKey || e.ctrlKey) && e.key === '/') {
         if (e.repeat) return
         if (openDialog && h.getModal() !== 'shortcuts') return
@@ -35,7 +47,7 @@ export function useGlobalShortcuts(handlers) {
       }
 
       if (e.key === 'Escape') {
-        h.onEscape()
+        h.onEscape({ openDialog: Boolean(openDialog), isEditing })
       }
     }
 

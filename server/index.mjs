@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { publicActivity,publicArtifact, publicMessage, publicSource, publicSourceContent, publicText, publicTool } from '../lib/presentation.js'
+import { publicActivity, publicActivityList, publicArtifact, publicMessage, publicSource, publicSourceContent, publicText, publicTool } from '../lib/presentation.js'
+import { nameVariants } from '../lib/insights.js'
 import { loadData } from '../lib/data.js'
 import {
   getRuntimeVaultState,
@@ -29,9 +30,30 @@ import {createProfiles} from './profile.js'
 import {buildWorkspaceReportExportPayload, createExportService} from './export.js'
 import {buildInsights} from '../lib/mentor-directory.js'
 import {profileOptions} from '../lib/profile.js'
+import { UPDATE_RELEASES_PAGE, checkLatestRelease, normalizeUpdatePrefs } from '../lib/updater.js'
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 const version = JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
+let webUpdateState = {
+  status: 'idle',
+  available: false,
+  supported: false,
+  platform: process.platform,
+  arch: process.arch,
+  currentVersion: version,
+  latestVersion: version,
+  releaseName: '',
+  releaseUrl: UPDATE_RELEASES_PAGE,
+  publishedAt: null,
+  notes: '',
+  asset: null,
+  checkedAt: null,
+  progress: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  error: '',
+  prefs: normalizeUpdatePrefs(),
+}
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' }
 const INTERNAL_FIELDS = new Set(['mentor_id', 'review_id', 'student_id', 'exam_id', 'profile_id', 'candidate_id', 'source_locator', 'original_sha256', 'sha256'])
 const stripInternalRow = row => row && typeof row === 'object' ? Object.fromEntries(Object.entries(row).filter(([k]) => !INTERNAL_FIELDS.has(k))) : row
@@ -93,10 +115,49 @@ export function createApplication({ data = loadData(), store = createStore(), co
     applyData(nextData)
   }
   applyData(data)
+  function publicInsightEntry(entry) {
+    if (!entry || typeof entry !== 'object') return entry
+    const out = {
+      key: entry.key,
+      name: entry.name,
+      college: entry.college,
+      group: entry.group ?? null,
+      rating: entry.rating ?? null,
+      doctoral: Boolean(entry.doctoral),
+      doctoralPrograms: entry.doctoralPrograms ?? null,
+      title: entry.title ?? null,
+      email: entry.email ?? null,
+      homepage: entry.homepage ?? null,
+      directions: entry.directions ?? null,
+      ...(entry.research_areas && entry.research_areas !== entry.directions ? { research_areas: entry.research_areas } : {}),
+      academicSummary: entry.academicSummary ?? null,
+      enrollmentSignal: entry.enrollmentSignal ?? null,
+      biography: entry.biography ?? null,
+      projects: entry.projects ?? null,
+      achievements: entry.achievements ?? null,
+      admissions: entry.admissions ?? null,
+      students: entry.students ?? null,
+      exam: entry.exam ?? null,
+      recommended: entry.recommended ?? null,
+      ...(entry.studentNames?.length ? { studentNames: entry.studentNames } : {}),
+      flags: entry.flags || [],
+      fingerprint: entry.fingerprint || {},
+      supervisor: entry.supervisor ?? null,
+      supervisors: entry.supervisors || [],
+      quote: entry.quote ?? null,
+      evidence: entry.evidence || null,
+      stipend: entry.stipend ?? null,
+    }
+    return out
+  }
   function insights(){
     if(insightCache)return insightCache
     const {mentors,count}=buildInsights(currentData)
-    return insightCache={mentors,count}
+    const slimMentors = {}
+    for (const [k, entry] of Object.entries(mentors)) {
+      slimMentors[k] = publicInsightEntry(entry)
+    }
+    return insightCache={mentors:slimMentors,count}
   }
   let shuttingDown = false
   const activeRequests = new Set()
@@ -122,7 +183,23 @@ export function createApplication({ data = loadData(), store = createStore(), co
   function launch(chat, text, replacesMessageId) {
     if (shuttingDown) throw new Error('服务正在停止，请稍后继续')
     if (active.has(chat.id)) throw new Error('这条对话仍在生成，请稍候或先停止')
-    const run = { controller: new AbortController(), sinks: new Set() }
+    const steerQueue = []
+    let stepController = null
+    const run = {
+      controller: new AbortController(),
+      sinks: new Set(),
+      steer(steerText) {
+        const clean = String(steerText || '').trim()
+        if (!clean) return null
+        const entry = { id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: clean, at: new Date().toISOString() }
+        steerQueue.push(entry)
+        try { stepController?.abort('steer') } catch {}
+        return entry
+      },
+      consumeSteers() { return steerQueue.length ? steerQueue.splice(0, steerQueue.length) : [] },
+      hasSteers() { return steerQueue.length > 0 },
+      setStepController(ctrl) { stepController = ctrl },
+    }
     active.set(chat.id, run)
     store.pin?.(chat.id)
     let visibleText = ''
@@ -154,11 +231,19 @@ export function createApplication({ data = loadData(), store = createStore(), co
           payload = { content, text: '' }
         }
       }
-      if (event === 'progress') { payload = { text: publicText(payload.text), content: publicText(payload.content, { preserveFilenames }), ...(payload.activity?{activity:payload.activity.map(publicActivity)}:{}) }; visibleText = payload.content }
+      if (event === 'progress') { payload = { text: publicText(payload.text), content: publicText(payload.content, { preserveFilenames }), ...(payload.activity?{activity:publicActivityList(payload.activity)}:{}) }; visibleText = payload.content }
+      if (event === 'steer') {
+        if (payload?.resetContent) visibleText = ''
+        payload = {
+          ...payload,
+          steers: (payload?.steers || []).map(s => ({ id: s.id, text: publicText(s.text), at: s.at })),
+          ...(payload?.activity ? { activity: publicActivityList(payload.activity) } : {}),
+        }
+      }
       if (event === 'error') payload = { ...payload, error: publicText(payload.error) }
       for (const sink of run.sinks) sink(event, payload)
     }
-    run.promise = Promise.resolve().then(() => runAgent({ chat, text, replacesMessageId, data: currentData, dataRevision, store,workbench,profiles, exportService, config: config.effective(), emit, signal: run.controller.signal }))
+    run.promise = Promise.resolve().then(() => runAgent({ chat, text, replacesMessageId, data: currentData, dataRevision, store,workbench,profiles, exportService, config: config.effective(), emit, signal: run.controller.signal, steerController: run }))
       .then(message => emit('done', { message, usage: chat.usage, chat: { ...snapshot(chat), running: false } }))
       .catch(error => emit('error', { error: run.controller.signal.reason === 'shutdown' ? '服务重启中断了生成，可以直接重试' : run.controller.signal.aborted ? '已停止生成' : config.redact(error.message), canceled: run.controller.signal.aborted, chat: { ...snapshot(chat), running: false } }))
       .finally(() => { active.delete(chat.id); store.unpin?.(chat.id); emit('end') })
@@ -171,7 +256,10 @@ export function createApplication({ data = loadData(), store = createStore(), co
       if (event === 'end') { clearInterval(heartbeat); res.end(); return }
       if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
     }
-    const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': keep-alive\n\n') }, 15000)
+    const heartbeat = setInterval(() => {
+      if (!res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n')
+      else clearInterval(heartbeat)
+    }, 15000)
     if (run) run.sinks.add(sink)
     if (!initial) sink('sync', snapshot(chat))
     if (!run) { sink('done', { message: publicMessage(chat.messages.at(-1),{question:chat.latestUserText}), chat: snapshot(chat), usage: chat.usage }); sink('end'); return }
@@ -290,6 +378,39 @@ export function createApplication({ data = loadData(), store = createStore(), co
           data_revision: dataRevision,
           data_dir_hash: store.dirHash,
         })
+      }
+      if (req.method === 'GET' && route === '/api/update/status') {
+        if (globalThis.__polarisDesktopUpdater) {
+          return json(res, 200, globalThis.__polarisDesktopUpdater.getState())
+        }
+        return json(res, 200, webUpdateState)
+      }
+      if (req.method === 'POST' && route === '/api/update/check') {
+        if (globalThis.__polarisDesktopUpdater) {
+          return json(res, 200, await globalThis.__polarisDesktopUpdater.check({ silent: false }))
+        }
+        try {
+          const result = await checkLatestRelease({ currentVersion: version })
+          webUpdateState = { ...webUpdateState, ...result }
+          return json(res, 200, webUpdateState)
+        } catch (err) {
+          webUpdateState = { ...webUpdateState, status: 'error', checkedAt: new Date().toISOString(), error: err?.message || '检查更新失败' }
+          return json(res, 200, webUpdateState)
+        }
+      }
+      if (req.method === 'PUT' && route === '/api/update/prefs') {
+        const input = await readBody(req)
+        if (globalThis.__polarisDesktopUpdater) {
+          return json(res, 200, await globalThis.__polarisDesktopUpdater.savePrefs(input))
+        }
+        webUpdateState = { ...webUpdateState, prefs: normalizeUpdatePrefs({ ...webUpdateState.prefs, ...input }) }
+        return json(res, 200, webUpdateState)
+      }
+      if (req.method === 'POST' && route === '/api/update/apply') {
+        if (globalThis.__polarisDesktopUpdater) {
+          return json(res, 200, await globalThis.__polarisDesktopUpdater.apply())
+        }
+        return json(res, 400, { error: '网页版暂不支持自动替换安装，请前往发布页下载桌面客户端' })
       }
       if (req.method === 'GET' && route === '/api/vault/status') {
         const locked = Boolean(currentData?.metadata?.vault_locked)
@@ -462,10 +583,60 @@ export function createApplication({ data = loadData(), store = createStore(), co
         const source=currentData.sources.find(source=>source.id===sourceMatch[1])
         if(!source)return json(res,404,{error:'这条资料暂未收录'})
         const content=publicSourceContent(currentData,source)
-        if(source.kind==='第三方评价'&&Array.isArray(content.entries)&&content.entries.length>20){
-          return json(res,200,{...content,entries:content.entries.slice(0,20),truncated:true,total_entries:content.entries.length,protection_notice:'为防止评价库被整包抓取搬迁，接口仅预览前 20 条摘要；请通过北极星 Agent API 按具体导师或条件检索。'})
+        const mentorQuery=(url.searchParams.get('mentor')||'').trim()
+        const keywordQuery=(url.searchParams.get('q')||'').trim()
+        const rawEntries=Array.isArray(content.entries)?content.entries:[]
+        const hasTable=Boolean(content.table&&Array.isArray(content.table.rows))
+        const totalTableRows=hasTable?content.table.rows.length:0
+        const totalEntries=rawEntries.length+totalTableRows
+        if(mentorQuery||keywordQuery){
+          const mentorNeedles=mentorQuery?[...new Set([mentorQuery,...nameVariants(mentorQuery)])].map(v=>v.toLocaleLowerCase()):[]
+          const keywordNeedles=keywordQuery?[...new Set([keywordQuery,...nameVariants(keywordQuery)])].map(v=>v.toLocaleLowerCase()):[]
+          const matched=[]
+          for(const entry of rawEntries){
+            const titleLower=String(entry.title||'').toLocaleLowerCase()
+            const textLower=String(entry.text||'').toLocaleLowerCase()
+            const combined=`${titleLower}\n${textLower}`
+            if(mentorNeedles.length&&!mentorNeedles.some(needle=>combined.includes(needle)))continue
+            if(keywordNeedles.length&&!keywordNeedles.some(needle=>combined.includes(needle)))continue
+            const titleHit=mentorNeedles.length?mentorNeedles.some(needle=>titleLower.includes(needle)):keywordNeedles.some(needle=>titleLower.includes(needle))
+            matched.push({entry,rank:titleHit?0:1})
+          }
+          matched.sort((a,b)=>a.rank-b.rank)
+          const filteredEntries=matched.map(item=>item.entry)
+          let filteredTable=content.table
+          let matchedTableRows=0
+          if(hasTable){
+            const tableDataset=source.kind==='历史成绩'?'exams':source.kind==='师生关联'?'students':null
+            const rawTableRows=tableDataset?(currentData[tableDataset]||[]).filter(row=>row.source_ids?.includes(source.id)):[]
+            const tableHasMentorColumn=content.table.columns.some(col=>col.key==='mentor_name')||rawTableRows.some(row=>row?.mentor_name)
+            const nextRows=content.table.rows.filter((row,idx)=>{
+              const mentorName=row.mentor_name??rawTableRows[idx]?.mentor_name??''
+              const mentorLower=String(mentorName||'').toLocaleLowerCase()
+              const combined=[mentorName,...Object.values(row).filter(v=>v!=null)].map(v=>String(v)).join('\n').toLocaleLowerCase()
+              if(mentorNeedles.length){
+                const target=tableHasMentorColumn?mentorLower:combined
+                if(!mentorNeedles.some(needle=>target.includes(needle)))return false
+              }
+              if(keywordNeedles.length&&!keywordNeedles.some(needle=>combined.includes(needle)))return false
+              return true
+            })
+            matchedTableRows=nextRows.length
+            filteredTable={...content.table,rows:nextRows}
+          }
+          const matchedTotal=filteredEntries.length+matchedTableRows
+          const filteredBy={...(mentorQuery?{mentor:mentorQuery}:{}),...(keywordQuery?{q:keywordQuery}:{})}
+          const tableMeta=hasTable?{table:filteredTable,total_table_rows:totalTableRows,matched_table_rows:matchedTableRows}:{}
+          const cap=20
+          if(source.kind==='第三方评价'&&filteredEntries.length>cap){
+            return json(res,200,{...content,...tableMeta,entries:filteredEntries.slice(0,cap),truncated:true,total_entries:totalEntries,matched_entries:matchedTotal,filtered_by:filteredBy,protection_notice:'匹配到的评价较多，当前展示前 20 条相关摘要；可输入更具体的导师姓名进一步定位。'})
+          }
+          return json(res,200,{...content,...tableMeta,entries:filteredEntries,truncated:false,total_entries:totalEntries,matched_entries:matchedTotal,filtered_by:filteredBy})
         }
-        return json(res,200,content)
+        if(source.kind==='第三方评价'&&rawEntries.length>20){
+          return json(res,200,{...content,entries:rawEntries.slice(0,20),truncated:true,total_entries:totalEntries,protection_notice:'该资料收录评价较多，当前先展示前 20 条摘要；可在下方搜索框输入导师姓名查看对应评价，或直接向北极星提问核验。'})
+        }
+        return json(res,200,hasTable?{...content,total_entries:totalEntries,total_table_rows:totalTableRows}:content)
       }
       if (req.method === 'GET' && route === '/api/config') return json(res, 200, config.publicConfig())
       if (req.method === 'POST' && route === '/api/config/test') {
@@ -532,12 +703,20 @@ export function createApplication({ data = loadData(), store = createStore(), co
         return json(res, 200, rawResult)
       }
       if (req.method === 'GET' && route === '/api/chats') return json(res, 200, { chats: store.list({ deleted: url.searchParams.get('deleted') === '1', query:url.searchParams.get('q') || '' }).map(c => ({ ...c, running: active.has(c.id) })) })
+      if (req.method === 'DELETE' && route === '/api/chats' && url.searchParams.get('deleted') === '1') {
+        return json(res, 200, { cleared: store.emptyTrash() })
+      }
       if (req.method === 'POST' && route === '/api/chats') return json(res, 201, store.create())
-      const chatMatch = route.match(/^\/api\/chats\/([\w-]+)(?:\/(messages|cancel|events|restore|retry|goal\/resume))?$/)
+      const chatMatch = route.match(/^\/api\/chats\/([\w-]+)(?:\/(messages|edit|cancel|steer|events|restore|retry|goal\/resume))?$/)
       if (chatMatch) {
         if (req.method === 'POST' && chatMatch[2] === 'restore') {
           const restored = store.restore(chatMatch[1])
           return restored ? json(res, 200, snapshot(restored)) : json(res, 404, { error: '回收站中没有这段对话' })
+        }
+        if (!chatMatch[2] && req.method === 'DELETE' && url.searchParams.get('permanent') === '1') {
+          if (active.has(chatMatch[1])) return json(res, 409, { error: '请先停止正在生成的对话' })
+          const purged = store.purge(chatMatch[1])
+          return purged ? json(res, 200, { deleted: true, permanent: true }) : json(res, 404, { error: '回收站中没有这段对话' })
         }
         const chat = store.get(chatMatch[1])
         if (!chat) return json(res, 404, { error: '对话不存在' })
@@ -549,9 +728,16 @@ export function createApplication({ data = loadData(), store = createStore(), co
           } catch {}
         }
         if (!chatMatch[2] && req.method === 'PATCH') {
-          const { title } = await readBody(req)
-          if (typeof title !== 'string' || !title.trim() || title.trim().length > 100) throw new Error('对话名称需为1–100个字符')
-          chat.title = title.trim(); store.save(chat)
+          const body = await readBody(req)
+          if (body.title !== undefined) {
+            if (typeof body.title !== 'string' || !body.title.trim() || body.title.trim().length > 100) throw new Error('对话名称需为1–100个字符')
+            chat.title = body.title.trim()
+          }
+          if (body.pinned !== undefined) {
+            chat.pinned = Boolean(body.pinned)
+          }
+          if (body.title === undefined && body.pinned === undefined) throw new Error('请提供要更新的对话属性')
+          store.save(chat)
           return json(res, 200, snapshot(chat))
         }
         if (!chatMatch[2] && req.method === 'GET') return json(res, 200, snapshot(chat))
@@ -562,22 +748,54 @@ export function createApplication({ data = loadData(), store = createStore(), co
         if (chatMatch[2] === 'cancel' && req.method === 'POST') {
           active.get(chat.id)?.controller.abort('user'); return json(res, 200, { canceled: true })
         }
+        if (chatMatch[2] === 'steer' && req.method === 'POST') {
+          const body = await readBody(req)
+          const rawMessage = body.message ?? body.text
+          if (typeof rawMessage !== 'string' || !rawMessage.trim()) return json(res, 400, { error: '请输入要注入的引导内容' })
+          if (rawMessage.trim().length > 20000) return json(res, 400, { error: '引导内容过长，请控制在 20000 字以内' })
+          const run = active.get(chat.id)
+          if (!run) return json(res, 409, { error: '当前没有正在进行的生成任务', running: false })
+          const steer = run.steer(rawMessage.trim())
+          return json(res, 202, { steered: true, steer })
+        }
         if (chatMatch[2] === 'events' && req.method === 'GET') return attach(req, res, chat, active.get(chat.id))
         if(chatMatch[2]==='goal/resume')return json(res,410,{error:'请直接发送普通消息继续对话'})
         if(chatMatch[2]==='retry'&&req.method==='POST'){
           if(active.has(chat.id))return json(res,409,{error:'正在生成，请稍候或停止后重试'})
-          const last=chat.messages.at(-1)
-          if(!last||last.role!=='assistant'||!['complete','error','canceled'].includes(last.status))return json(res,400,{error:'当前没有可以重新生成的回答'})
+          const body=await readBody(req).catch(()=>({}))
+          const targetIdx=body?.messageId?chat.messages.findIndex(m=>m.id===body.messageId&&m.role==='assistant'):chat.messages.length-1
+          const target=targetIdx>=0?chat.messages[targetIdx]:null
+          if(!target||target.role!=='assistant'||!['complete','error','canceled'].includes(target.status))return json(res,400,{error:'当前没有可以重新生成的回答'})
           if(!config.publicConfig().configured)throw new Error('请先配置可用模型')
-          const question=chat.messages.findLast(message=>message.role==='user')?.content
-          const anchor=chat.modelMessages.findLastIndex(message=>message.role==='user'&&message.content===question)
+          const isLast=targetIdx===chat.messages.length-1
+          if(!isLast){
+            chat.messages=chat.messages.slice(0,targetIdx+1)
+          }
           const userIndex=chat.messages.findLastIndex(message=>message.role==='user')
+          const question=userIndex>=0?chat.messages[userIndex].content:undefined
+          const anchor=isLast?chat.modelMessages.findLastIndex(message=>message.role==='user'&&message.content===question):-1
           chat.modelMessages=anchor>=0?chat.modelMessages.slice(0,anchor+1):visibleHistory(chat.messages.slice(0,userIndex+1))
-          const replacesMessageId=last.status==='complete'?last.id:last.replacesMessageId
+          const replacesMessageId=target.status==='complete'?target.id:target.replacesMessageId
           chat.latestUserText=question
-          if(last.status!=='complete')chat.messages.pop()
+          if(target.status!=='complete')chat.messages.pop()
           launch(chat,undefined,replacesMessageId)
           return json(res,202,snapshot(chat))
+        }
+        if (chatMatch[2] === 'edit' && req.method === 'POST') {
+          const { messageId, text } = await readBody(req)
+          if (typeof text !== 'string' || !text.trim() || text.length > 20000) return json(res, 400, { error: '请输入 1–20000 字的问题' })
+          if (!config.publicConfig().configured) return json(res, 400, { error: '先在连接设置中填写 API Key 和 URL，并选择模型' })
+          if (active.has(chat.id)) return json(res, 409, { error: '这条对话仍在生成，请先停止或使用实时引导' })
+          const idx = chat.messages.findIndex(m => m.id === messageId && m.role === 'user')
+          if (idx < 0) return json(res, 404, { error: '未找到要编辑的提问记录' })
+          const question = text.trim().replace(/^\/goal(?:\s+|$)/i, '').trim()
+          if (!question) return json(res, 400, { error: '请输入问题' })
+          chat.messages = chat.messages.slice(0, idx)
+          chat.modelMessages = visibleHistory(chat.messages)
+          if (idx === 0) chat.title = question.slice(0, 32)
+          chat.latestUserText = question
+          store.save(chat)
+          return attach(req, res, chat, launch(chat, question), true)
         }
         if (chatMatch[2] === 'messages' && req.method === 'POST') {
           const { text } = await readBody(req)
@@ -613,8 +831,8 @@ export function createApplication({ data = loadData(), store = createStore(), co
   }
 }
 
-export async function startServer({ dev = false, port = Number(process.env.PORT || 3210), dataDir, staticDirectory = dist, vaultDir, registerSignals = true, enforceSingleWriter = true } = {}) {
-  const store = createStore(dataDir, { lock: enforceSingleWriter ? { port } : false })
+export async function startServer({ dev = false, port = Number(process.env.PORT || 3210), dataDir, store: providedStore, staticDirectory = dist, vaultDir, registerSignals = true, enforceSingleWriter = true } = {}) {
+  const store = providedStore || createStore(dataDir, { lock: enforceSingleWriter ? { port } : false })
   let vite
   try {
     if (dev) {

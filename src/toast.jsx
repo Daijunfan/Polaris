@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { isMacPlatform } from './utils/keyboard.js'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, Info, X } from 'lucide-react'
 
@@ -63,7 +64,7 @@ export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
   const timers = useRef(new Map())
   const seq = useRef(0)
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+  const isMac = isMacPlatform()
 
   const clearTimer = useCallback(id => {
     const timer = timers.current.get(id)

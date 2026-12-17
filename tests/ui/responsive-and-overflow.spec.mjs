@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test'
 const VIEWPORTS = [
   { name: 'desktop-1440', width: 1440, height: 1000 },
   { name: 'laptop-1024', width: 1024, height: 768 },
+  { name: 'tablet-768', width: 768, height: 1024 },
   { name: 'tablet-760', width: 760, height: 844 },
   { name: 'mobile-390', width: 390, height: 844 },
   { name: 'mobile-360', width: 360, height: 800 },
@@ -40,7 +41,7 @@ async function assertViewportLayoutClean(page, label, { checkOverlap = true } = 
     const rootScope = topModal || document
     const selectors = topModal
       ? '.modal-header button, .qs-cat-tabs button, .dialog-actions button'
-      : 'header.topbar button, header.topbar select, .core-hub button, .composer-bottom button'
+      : 'header.topbar button, header.topbar select, .starter-prompts button, .composer-bottom button'
     const items = [...rootScope.querySelectorAll(selectors)]
       .filter(el => {
         const r = el.getBoundingClientRect()

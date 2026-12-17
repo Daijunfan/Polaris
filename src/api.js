@@ -12,6 +12,11 @@ export async function streamChat(id, text, onEvent, { signal } = {}) {
   return readEvents(response, onEvent)
 }
 
+export async function editChatMessage(id, messageId, text, onEvent, { signal } = {}) {
+  const response = await fetch(`/api/chats/${id}/edit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messageId, text }), signal })
+  return readEvents(response, onEvent)
+}
+
 async function readEvents(response, onEvent) {
   if (!response.ok) { const body = await response.json(); const error = new Error(body.error || '连接失败'); error.status = response.status; throw error }
   const reader = response.body.getReader(), decoder = new TextDecoder()

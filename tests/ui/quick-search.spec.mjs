@@ -235,7 +235,7 @@ test('导师档案采用紧凑 Bento 双栏排版：崔哲与付俊松档案左�
   await expect(email).toHaveAttribute('href','mailto:cuizhe@bupt.edu.cn')
   await expect(hero.locator('.dossier-dir-tag').filter({hasText:'人工智能与大数据'})).toBeVisible()
 
-  // 双栏 Bento：左侧培养画像与右侧卡片区必须视觉等高，杜绝左高右空的大面积留白。
+  // 双栏 Bento：左侧培养画像贴顶紧凑展示，绝不随右栏拉长产生大面积留白死区。
   const grid=dossier.locator('.dossier-grid')
   await expect(grid).toBeVisible()
   const radar=grid.locator('.dossier-radar')
@@ -243,10 +243,15 @@ test('导师档案采用紧凑 Bento 双栏排版：崔哲与付俊松档案左�
   await expect(radar).toBeVisible()
   await expect(rightCol).toBeVisible()
   await expect.poll(async()=>{
-    const [leftBox,rightBox]=await Promise.all([radar.boundingBox(),rightCol.boundingBox()])
-    if(!leftBox||!rightBox)return Infinity
-    return Math.abs(leftBox.height-rightBox.height)
-  },{message:'左侧培养画像与右侧 Bento 栏高度差应不超过 12px'}).toBeLessThanOrEqual(12)
+    const [leftBox,headBox,svgBox]=await Promise.all([
+      radar.boundingBox(),
+      radar.locator('.dossier-card-head').boundingBox(),
+      radar.locator('svg.radar').boundingBox(),
+    ])
+    if(!leftBox||!headBox||!svgBox)return Infinity
+    const internalGap=svgBox.y-(headBox.y+headBox.height)
+    return leftBox.height<=460&&internalGap<32?0:Math.max(leftBox.height,internalGap)
+  },{message:'左侧培养画像应紧凑贴顶且标题与雷达图间无大面积空白'}).toBe(0)
 
   // 右栏必须承载招生/学科或档案核验内容，而不是空白占位。
   const rightCard=rightCol.locator('.dossier-bento-card').first()

@@ -93,6 +93,15 @@ export async function startUiServer({
         res.on('close', () => clearTimeout(timer))
         return
       }
+      if (!summarizing && !reviewing && !delivering && effectiveQuestion.includes('【用户实时引导/纠偏】')) {
+        const steerTopic = (effectiveQuestion.match(/【用户实时引导\/纠偏】\s*([^\n]+)/)?.[1] || '实时引导').trim()
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `已按实时引导「${steerTopic}」调整方向：已为你整理对应导师的风险点与关键结论。` }, finish_reason: null }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 110, completion_tokens: 28, total_tokens: 138, prompt_tokens_details: { cached_tokens: 20 } } })}\n\n`)
+        res.end('data: [DONE]\n\n')
+        return
+      }
       if (!summarizing && !reviewing && !delivering && effectiveQuestion.includes('模拟长思考延迟')) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '正在分析导师评价与培养条件...' }, finish_reason: null }] })}\n\n`)

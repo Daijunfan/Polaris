@@ -8,10 +8,12 @@ import { parseConservativeNumber } from '../../lib/formatting.js'
 import { publicWebUrl, sourceNumber } from '../../lib/presentation.js'
 import { usePolaris } from '../insights.jsx'
 import { HAS_INLINE_MD_RE, tokenizeInlineCell, updateIncrementalGfmTable, updateStreamingMarkdownBlocks } from '../utils/markdown-tables.js'
+import { copyTextToClipboard } from '../utils/clipboard.js'
 
 const REMARK_PLUGINS = [remarkGfm]
 const StreamingContext = createContext(false)
 const MarkdownHandlersContext = createContext(null)
+const TRAILING_PUNCT_RE = /^([。，、；：！？）》】」』.,;:!?]+)/
 
 function textOf(value) {
   return Children.toArray(value).map(child => typeof child === 'string' || typeof child === 'number' ? String(child) : isValidElement(child) ? textOf(child.props.children) : '').join('')
@@ -47,7 +49,16 @@ function CodeBlock({ children }) {
   const copyTimer = useRef(null)
   useEffect(() => () => clearTimeout(copyTimer.current), [])
   const code = Children.toArray(children).find(isValidElement), language = code?.props.className?.replace('language-', '') || 'text'
-  async function copy() { clearTimeout(copyTimer.current); try { await navigator.clipboard.writeText(textOf(children)); setCopied(true); copyTimer.current = setTimeout(() => setCopied(false), 1600) } catch { setCopied(false) } }
+  async function copy() {
+    clearTimeout(copyTimer.current)
+    const ok = await copyTextToClipboard(textOf(children))
+    if (ok) {
+      setCopied(true)
+      copyTimer.current = setTimeout(() => setCopied(false), 1600)
+    } else {
+      setCopied(false)
+    }
+  }
   return <div className="code-block"><div className="code-toolbar"><span>{language}</span><button onClick={copy} aria-label="复制代码">{copied ? <Check size={13}/> : <Copy size={13}/>} {copied ? '已复制' : '复制'}</button></div><pre>{children}</pre></div>
 }
 
@@ -59,13 +70,101 @@ function mentorTarget(children, lookup) {
   return match ? lookup({ name: match[1], college: match[2]?.includes('学院') ? match[2] : undefined }) : null
 }
 
+function extractMentorFromElement(el, lookup) {
+  if (!el || !lookup) return null
+  const text = (el.textContent || '').trim()
+  if (!text) return null
+  const hit = mentorTarget(text, lookup)
+  if (hit) return hit.name
+  const cleaned = text.replace(/档案$/, '').trim()
+  const hit2 = mentorTarget(cleaned, lookup)
+  return hit2 ? hit2.name : null
+}
+
+function findCitationMentor(buttonEl, lookup) {
+  if (!buttonEl || !lookup) return null
+  const block = buttonEl.closest('li, p, tr, blockquote')
+  if (block) {
+    const links = [...block.querySelectorAll('.mentor-link')]
+    if (links.length) {
+      let best = null
+      for (const link of links) {
+        const rel = link.compareDocumentPosition(buttonEl)
+        if (rel & Node.DOCUMENT_POSITION_FOLLOWING) best = link
+      }
+      const chosen = best || links[0]
+      const name = extractMentorFromElement(chosen, lookup)
+      if (name) return name
+    }
+  }
+  const root = buttonEl.closest('.markdown')
+  if (root && block) {
+    let cursor = block.closest('.markdown > *') || block
+    let steps = 0
+    while (cursor && steps < 6) {
+      cursor = cursor.previousElementSibling
+      steps += 1
+      if (!cursor) break
+      if (/^H[1-4]$/.test(cursor.tagName)) {
+        const name = extractMentorFromElement(cursor, lookup)
+        if (name) return name
+      }
+      const link = cursor.querySelector?.('.mentor-link')
+      if (link) {
+        const name = extractMentorFromElement(link, lookup)
+        if (name) return name
+      }
+    }
+    const allNames = [...new Set([...root.querySelectorAll('.mentor-link')].map(el => extractMentorFromElement(el, lookup)).filter(Boolean))]
+    if (allNames.length === 1) return allNames[0]
+  }
+  return null
+}
+
 function StableLink({ href, children }) {
   const handlers = useContext(MarkdownHandlersContext)
   if (href?.startsWith('#source-')) {
     const id = href.slice(8)
-    return <button className="inline-citation" title="查看资料来源" aria-label={`查看资料来源 ${sourceNumber(id)}`} onClick={() => handlers?.onSources?.(id)}>{sourceNumber(id)}</button>
+    return <button className="inline-citation" title="查看资料来源" aria-label={`查看资料来源 ${sourceNumber(id)}`} onClick={event => {
+      const mentor = findCitationMentor(event.currentTarget, handlers?.lookup)
+      handlers?.onSources?.(id, mentor ? { mentor } : null)
+    }}>{sourceNumber(id)}</button>
   }
   return <a href={href} target="_blank" rel="noopener noreferrer">{children}<ExternalLink size={11}/></a>
+}
+
+function isCitationElement(node) {
+  return isValidElement(node) && typeof node.props?.href === 'string' && node.props.href.startsWith('#source-')
+}
+
+function bindCitationPunctuation(children) {
+  const arr = Children.toArray(children)
+  if (arr.length < 2) return children
+  let changed = false
+  const out = []
+  for (let i = 0; i < arr.length; i += 1) {
+    const cur = arr[i]
+    const next = arr[i + 1]
+    if (isCitationElement(cur) && typeof next === 'string') {
+      const m = next.match(TRAILING_PUNCT_RE)
+      if (m) {
+        changed = true
+        out.push(<span className="cite-nowrap" key={`cnw-${i}`}>{cur}{m[1]}</span>)
+        const rest = next.slice(m[1].length)
+        if (rest) out.push(rest)
+        i += 1
+        continue
+      }
+    }
+    out.push(cur)
+  }
+  return changed ? out : children
+}
+
+function makeCitationBoundBlock(Tag) {
+  return function CitationBoundBlock({ children }) {
+    return <Tag>{bindCitationPunctuation(children)}</Tag>
+  }
 }
 
 function StableImg({ alt }) {
@@ -91,6 +190,8 @@ function makeStableHeading(Tag) {
 // Stable module-level renderer mapping so streaming -> complete transitions NEVER remount tables or lose user interaction state.
 const STATIC_COMPONENTS = {
   a: StableLink,
+  p: makeCitationBoundBlock('p'),
+  li: makeCitationBoundBlock('li'),
   table: MarkdownTable,
   pre: CodeBlock,
   img: StableImg,
@@ -101,7 +202,7 @@ const STATIC_COMPONENTS = {
 }
 
 function renderInlineTokens(tokens) {
-  return tokens.map((tok, idx) => {
+  const nodes = tokens.map((tok, idx) => {
     if (typeof tok === 'string') return tok
     if (tok.type === 'code') return <code key={idx}>{tok.text}</code>
     if (tok.type === 'strong') return <StableStrong key={idx}>{renderInlineTokens(tok.children)}</StableStrong>
@@ -115,6 +216,7 @@ function renderInlineTokens(tokens) {
     }
     return null
   })
+  return bindCitationPunctuation(nodes)
 }
 
 const IncrementalMarkdownTable = memo(function IncrementalMarkdownTable({ source }) {

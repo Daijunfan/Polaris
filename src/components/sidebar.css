@@ -16,7 +16,7 @@
 .resizing-sidebar,.resizing-sidebar *{cursor:col-resize!important;user-select:none!important}
 .resizing-sidebar .sidebar-pane,.resizing-sidebar .sidebar-viewport{transition:none}
 .desktop-sidebar-toggle{display:inline-flex}
-@media(max-width:760px){
+@media(max-width:960px){
  .sidebar-pane,.sidebar-pane.is-collapsed{position:fixed;inset:0 auto 0 0;width:min(320px,calc(100vw - 48px));z-index:40;transform:translateX(-100%);visibility:hidden;transition:transform 180ms cubic-bezier(.2,.75,.25,1),visibility 0s 180ms}
  .sidebar-pane.mobile-open{transform:translateX(0);visibility:visible;transition:transform 180ms cubic-bezier(.2,.75,.25,1),visibility 0s}
  .sidebar-pane .sidebar-viewport,.sidebar-pane.is-collapsed .sidebar-viewport{opacity:1}

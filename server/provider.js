@@ -186,7 +186,14 @@ export async function streamCompletion(config, messages, tools, { signal, onDelt
     const data = event.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
     if (!data) return
     if (data === '[DONE]') { complete = true; return }
-    const chunk = JSON.parse(data)
+    let chunk
+    try {
+      chunk = JSON.parse(data)
+    } catch {
+      // Skip occasional non-JSON keepalive/gateway frames so a single bad line does not abort generation.
+      return
+    }
+    if (!chunk || typeof chunk !== 'object') return
     if (chunk.error) throw new Error(config.apiKey ? String(chunk.error.message || '模型流返回错误').replaceAll(config.apiKey, '[已隐藏密钥]') : String(chunk.error.message || '模型流返回错误'))
     if (chunk.usage) onUsage(chunk.usage)
     const choice = chunk.choices?.[0]

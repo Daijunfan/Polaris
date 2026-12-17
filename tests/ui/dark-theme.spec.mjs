@@ -125,16 +125,17 @@ test('设置外观主题切换与侧栏快捷开关可立即生效、持久化�
   await page.keyboard.press('Escape')
 
   // (d) Sidebar toggle flips theme (dark -> light -> dark) and persists across reload
-  const toggleBtn = page.getByRole('button', { name: '切换深色模式', exact: true })
-  await toggleBtn.click()
+  const toLightBtn = page.getByRole('button', { name: '切换为浅色模式', exact: true })
+  await toLightBtn.click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 
-  await page.getByRole('button', { name: '切换深色模式', exact: true }).click()
+  await page.getByRole('button', { name: '切换为深色模式', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(page.getByRole('button', { name: '切换为浅色模式', exact: true })).toBeVisible()
 
   expect(errors).toEqual([])
 })

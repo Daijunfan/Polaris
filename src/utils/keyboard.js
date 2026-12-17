@@ -10,3 +10,7 @@ export function isImeComposing(event) {
 export function isElectronDesktop() {
   return Boolean(typeof window !== 'undefined' && window.polarisDesktop?.isElectron)
 }
+
+export function isMacPlatform() {
+  return Boolean(typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent))
+}

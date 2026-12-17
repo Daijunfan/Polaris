@@ -1,14 +1,15 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { AlignLeft, Check, ChevronDown, Download, FileCode2, FileSpreadsheet, FileText, LoaderCircle, Sparkles } from 'lucide-react'
+import { AlignLeft, Check, ChevronDown, Download, FileCode2, FileSpreadsheet, FileText, Globe, LoaderCircle, Sparkles } from 'lucide-react'
 import { exportFile } from '../api.js'
 import { isElectronDesktop, isImeComposing } from '../utils/keyboard.js'
 
 const FORMAT_OPTIONS = [
-  { id: 'xlsx', label: 'Excel 表格', ext: '.xlsx', desc: '多工作表、冻结表头，可直接筛选', Icon: FileSpreadsheet },
-  { id: 'pdf', label: 'PDF 报告', ext: '.pdf', desc: '排版精美，适合打印与分享阅读', Icon: FileText },
-  { id: 'docx', label: 'Word 文档', ext: '.docx', desc: '结构化报告，方便二次编辑批注', Icon: FileText },
-  { id: 'md', label: 'Markdown 文档', ext: '.md', desc: '轻量结构化笔记，适合长期归档', Icon: FileCode2 },
-  { id: 'txt', label: 'TXT 纯文本', ext: '.txt', desc: '通用纯文本，记事本与手机即开可读', Icon: AlignLeft },
+  { id: 'xlsx', label: 'Excel 表格', ext: '.xlsx', desc: '多表头，可直接筛选', Icon: FileSpreadsheet },
+  { id: 'pdf', label: 'PDF 报告', ext: '.pdf', desc: '适合打印与分享', Icon: FileText },
+  { id: 'docx', label: 'Word 文档', ext: '.docx', desc: '支持二次编辑批注', Icon: FileText },
+  { id: 'html', label: 'HTML 网页报告', ext: '.html', desc: '浏览器直接打开', Icon: Globe },
+  { id: 'md', label: 'Markdown 文档', ext: '.md', desc: '结构化纯文本', Icon: FileCode2 },
+  { id: 'txt', label: 'TXT 纯文本', ext: '.txt', desc: '通用纯文本', Icon: AlignLeft },
 ]
 
 const PRESET_OPTIONS = [
@@ -28,6 +29,7 @@ export default function ExportMenu({
   align = 'right',
   disabled = false,
   getPayload,
+  onCustomFormat,
   formats = ['xlsx', 'pdf', 'docx', 'md', 'txt'],
   showPresets = false,
   presetsOnly = false,
@@ -36,10 +38,11 @@ export default function ExportMenu({
   onError,
 }) {
   const [open, setOpen] = useState(false)
+  const [presetFmt, setPresetFmt] = useState('xlsx')
   const [busyKey, setBusyKey] = useState('')
   const [doneKey, setDoneKey] = useState('')
   const [localError, setLocalError] = useState('')
-  const [coords, setCoords] = useState({ alignRight: align === 'right', openUp: false, style: null })
+  const [coords, setCoords] = useState({ alignRight: align === 'right', openUp: false, scrollable: false, style: null })
   const wrapRef = useRef(null)
   const triggerRef = useRef(null)
   const menuRef = useRef(null)
@@ -100,7 +103,8 @@ export default function ExportMenu({
       const vh = window.innerHeight
       const pad = 12
       const menuWidth = Math.min(menuRef.current.offsetWidth || 308, vw - pad * 2)
-      const naturalHeight = Math.min(menuRef.current.scrollHeight || 360, 480)
+      const rawScrollHeight = menuRef.current.scrollHeight || 360
+      const naturalHeight = Math.min(rawScrollHeight, 640)
       const desiredLeft = align === 'right' ? rect.right - menuWidth : rect.left
       const minLeft = cbRect ? Math.max(pad, cbRect.left + 6) : pad
       const vpLeft = Math.max(minLeft, Math.min(desiredLeft, vw - menuWidth - pad))
@@ -108,7 +112,8 @@ export default function ExportMenu({
       const spaceAbove = Math.max(0, rect.top - pad)
       const openUp = spaceBelow < Math.min(naturalHeight + 8, 360) && spaceAbove > spaceBelow
       const available = openUp ? spaceAbove : spaceBelow
-      const maxHeight = Math.min(480, Math.max(120, Math.floor(available - 8)), Math.max(120, vh - pad * 2))
+      const maxHeight = Math.min(640, Math.max(120, Math.floor(available - 8)), Math.max(120, vh - pad * 2))
+      const scrollable = rawScrollHeight > maxHeight + 2
       const effectiveH = Math.min(naturalHeight, maxHeight)
       const desiredTop = openUp ? rect.top - 6 - effectiveH : rect.bottom + 6
       const vpTop = Math.max(pad, Math.min(desiredTop, vh - effectiveH - pad))
@@ -124,10 +129,10 @@ export default function ExportMenu({
         width: `${Math.round(menuWidth)}px`,
       }
       setCoords(prev => {
-        if (prev.openUp === openUp && prev.style?.left === style.left && prev.style?.top === style.top && prev.style?.maxHeight === style.maxHeight && prev.style?.width === style.width) {
+        if (prev.openUp === openUp && prev.scrollable === scrollable && prev.style?.left === style.left && prev.style?.top === style.top && prev.style?.maxHeight === style.maxHeight && prev.style?.width === style.width) {
           return prev
         }
-        return { alignRight: align === 'right', openUp, style }
+        return { alignRight: align === 'right', openUp, scrollable, style }
       })
     }
     reposition()
@@ -139,18 +144,19 @@ export default function ExportMenu({
     }
   }, [open, align])
 
-  async function runExport(key, payload) {
+  async function runExport(key, payload, customFormatId = null) {
     if (busyKey) return
     setBusyKey(key)
     setLocalError('')
     try {
-      const result = await exportFile(payload)
+      const customRes = customFormatId && onCustomFormat ? await onCustomFormat(customFormatId) : null
+      const result = customRes || await exportFile(payload)
       setOpen(false)
       if (!isElectronDesktop()) {
         setDoneKey(key)
         clearTimeout(timerRef.current)
         timerRef.current = setTimeout(() => setDoneKey(''), 1800)
-        onSuccess?.(result)
+        if (!customRes) onSuccess?.(result)
       }
     } catch (err) {
       const msg = err?.message || '导出失败，请重试'
@@ -195,7 +201,7 @@ export default function ExportMenu({
           ref={menuRef}
           role="region"
           aria-label={ariaLabel || '选择导出格式'}
-          className={`export-menu-popover${coords.alignRight ? ' align-right' : ' align-left'}${coords.openUp ? ' open-up' : ''}`}
+          className={`export-menu-popover${coords.alignRight ? ' align-right' : ' align-left'}${coords.openUp ? ' open-up' : ''}${coords.scrollable ? ' is-scrollable' : ''}`}
           style={coords.style || undefined}
         >
           {!presetsOnly && getPayload && (
@@ -210,7 +216,7 @@ export default function ExportMenu({
                     type="button"
                     className="export-menu-item"
                     disabled={isBusy}
-                    onClick={() => runExport(key, { ...getPayload(id), format: id })}
+                    onClick={() => runExport(key, { ...getPayload(id), format: id }, id)}
                   >
                     <span className="export-item-icon"><Icon size={15} aria-hidden="true" /></span>
                     <span className="export-item-copy">
@@ -226,35 +232,53 @@ export default function ExportMenu({
 
           {(showPresets || presetsOnly) && (
             <div className="export-menu-group export-presets-group">
-              <div className="export-menu-title"><Sparkles size={12} aria-hidden="true" />快捷专题导出</div>
+              <div className="export-preset-head">
+                <div className="export-menu-title"><Sparkles size={12} aria-hidden="true" />快捷专题导出</div>
+                <div className="export-fmt-tabs" role="radiogroup" aria-label="选择专题导出格式">
+                  {[
+                    ['xlsx', 'Excel'],
+                    ['pdf', 'PDF'],
+                    ['docx', 'Word'],
+                    ['md', 'MD'],
+                    ['txt', 'TXT'],
+                  ].map(([fmt, lbl]) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      role="radio"
+                      aria-checked={presetFmt === fmt}
+                      className={`export-fmt-tab${presetFmt === fmt ? ' is-selected' : ''}`}
+                      onClick={() => setPresetFmt(fmt)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="export-preset-list">
-                {PRESET_OPTIONS.map(preset => (
-                  <div className="export-preset-row" key={preset.id}>
-                    <div className="export-preset-meta">
-                      <strong>{preset.label}</strong>
-                      <small>{preset.tag}</small>
-                    </div>
-                    <div className="export-preset-pills">
-                      {['xlsx', 'pdf', 'docx', 'md', 'txt'].map(fmt => {
-                        const key = `preset:${preset.id}:${fmt}`
-                        const itemBusy = busyKey === key
-                        const shortLabel = { xlsx: 'Excel', pdf: 'PDF', docx: 'Word', md: 'MD', txt: 'TXT' }[fmt]
-                        return (
-                          <button
-                            key={fmt}
-                            type="button"
-                            className="export-preset-pill"
-                            aria-label={`导出${preset.label} ${fmt.toUpperCase()}`}
-                            disabled={isBusy}
-                            onClick={() => runExport(key, { kind: 'preset', preset: preset.id, format: fmt })}
-                          >
-                            {itemBusy ? '…' : shortLabel}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
+                {PRESET_OPTIONS.map(preset => {
+                  const key = `preset:${preset.id}:${presetFmt}`
+                  const itemBusy = busyKey === key
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="export-preset-action"
+                      aria-label={`导出${preset.label} ${presetFmt.toUpperCase()}`}
+                      disabled={isBusy}
+                      onClick={() => runExport(key, { kind: 'preset', preset: preset.id, format: presetFmt })}
+                    >
+                      <span className="export-preset-meta">
+                        <strong>{preset.label}</strong>
+                        <small>{preset.tag}</small>
+                      </span>
+                      <span className="export-preset-badge">
+                        {itemBusy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
+                        <span>.{presetFmt}</span>
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )}

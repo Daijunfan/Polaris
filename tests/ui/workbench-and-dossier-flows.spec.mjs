@@ -195,7 +195,7 @@ test('资料来源截断与反爬保护字段、5人雷达对决上限与图表�
   }
   await page.keyboard.press('Escape')
 
-  // 5-mentor DuelPanel comparison cap (4 radar series + 5 person cards)
+  // 5-mentor DuelPanel full 2-5 radar overlay + 5 person cards
   await page.getByRole('textbox', { name: '向北极星提问' }).fill('把多个学院的老师放一起，来个你认为最好的导师的排名。只前30个最好的导师就够了。')
   await page.getByRole('button', { name: '发送问题' }).click()
   await expect(page.getByRole('button', { name: '复制回答' })).toBeVisible({ timeout: 15000 })
@@ -208,8 +208,8 @@ test('资料来源截断与反爬保护字段、5人雷达对决上限与图表�
   await expect(compareModal).toBeVisible()
   const duel = compareModal.getByRole('region', { name: '导师对决', exact: true })
   await expect(duel.locator('.duel-person')).toHaveCount(5)
-  await expect(duel.locator('.duel-legend > span')).toHaveCount(4)
-  await expect(duel.locator('.duel-cap-note')).toContainText('雷达图展示前 4 位')
+  await expect(duel.locator('.duel-legend > span')).toHaveCount(5)
+  await expect(duel.locator('.duel-cap-note')).toHaveCount(0)
   const labelHeaderWidth = await compareModal.locator('.comparison-table thead th').first().evaluate(el => el.getBoundingClientRect().width)
   const labelCellWidth = await compareModal.locator('.comparison-table tbody th').first().evaluate(el => el.getBoundingClientRect().width)
   expect(labelHeaderWidth).toBeGreaterThanOrEqual(130)

@@ -5,6 +5,7 @@ import {usePolaris} from '../insights.jsx'
 import {useWorkspace} from '../workspace.jsx'
 import {useToast} from '../toast.jsx'
 import {downloadFile} from '../api.js'
+import {sanitizeFilename} from '../../lib/formatting.js'
 import {isElectronDesktop} from '../utils/keyboard.js'
 import {profileChips} from '../../lib/profile.js'
 
@@ -21,19 +22,52 @@ export function AgentMark({small=false}){
 
 const datasetBase={search:'相关方向',query:'筛选',join:'关联',aggregate:'统计',visualize:'最终名单'}
 /** Funnel theatre: shows how the candidate pool narrows, built from real tool counts. */
-export function Funnel({activity,total,running}){
-  const steps=(activity||[]).filter(step=>Number.isFinite(step.count)&&step.count>0&&step.tool!=='aggregate'&&step.tool!=='join'&&!['exams','students','reviews','sources'].includes(step.dataset))
-  if(!steps.length||!total)return null
-  const points=[{label:'全部导师',count:total,base:true},...steps.map(step=>({label:step.tool==='visualize'?'最终名单':step.label.replace(/^(查阅|检索|筛选|整理)/,'$1'),count:step.count,tool:step.tool}))]
-  // Collapse identical consecutive counts so the story stays readable.
-  const story=points.filter((point,index)=>index===0||point.count!==points[index-1].count||point.tool==='visualize').filter((point,index,list)=>!(list[index+1]?.tool==='visualize'&&list[index+1].count===point.count&&index>0)).slice(-6)
+export function Funnel({activity,funnel,total,running}){
+  let story=[]
+  if(Array.isArray(funnel)&&funnel.length){
+    const valid=funnel.filter(point=>Number.isFinite(point?.count)&&point.count>0)
+    const withBase=total&&valid.length&&valid[0].label!=='全部导师'&&valid[0].count<total
+      ?[{label:'全部导师',count:total,base:true},...valid]
+      :valid
+    story=withBase.slice(-6)
+  }else{
+    const steps=(activity||[]).filter(step=>step.status!=='error'&&!step.recovered&&Number.isFinite(step.count)&&step.count>0&&step.tool!=='aggregate'&&step.tool!=='join'&&!['exams','students','reviews','sources'].includes(step.dataset))
+    if(!steps.length||!total)return null
+    const rawSteps=steps.map(step=>({label:datasetBase[step.tool]||step.label.replace(/^(查阅|检索|筛选|整理)/,'$1'),count:step.count,tool:step.tool}))
+    const finalViz=rawSteps.findLast(p=>p.tool==='visualize')||null
+    const preRaw=rawSteps.filter(p=>p.tool!=='visualize')
+    const baseCount=preRaw.length&&preRaw[0].count>=total?0:total
+    const mono=baseCount?[{label:'全部导师',count:baseCount,base:true}]:[]
+    for(const point of preRaw){
+      if(finalViz&&point.count<=finalViz.count)continue
+      const prev=mono.at(-1)
+      if(prev&&point.count>=prev.count)continue
+      mono.push(point)
+    }
+    if(finalViz){
+      while(mono.length>1&&mono.at(-1).count<=finalViz.count)mono.pop()
+      mono.push(finalViz)
+    }
+    const queryNodes=mono.filter(p=>p.tool==='query')
+    if(queryNodes.length>=2){
+      let qIdx=0
+      for(const p of mono){
+        if(p.tool==='query'){
+          p.label=qIdx===0?'初步筛选':qIdx===queryNodes.length-1?'精选候选':`细分筛选 ${qIdx+1}`
+          qIdx++
+        }
+      }
+    }
+    story=mono.slice(-6)
+  }
+  if(story.length<2)return null
   const max=Math.max(...story.map(point=>point.count),1)
   return <div className={'funnel'+(running?' is-running':'')} aria-label={'筛选漏斗：'+story.map(point=>`${point.label}${point.count}`).join('，')}>
     <span className="funnel-icon"><Filter size={13}/></span>
     {story.map((point,index)=><React.Fragment key={index}>
       {index>0&&<ArrowRight size={12} className="funnel-arrow" aria-hidden="true"/>}
       <span className={'funnel-step'+(index===story.length-1?' last':'')} style={{'--w':Math.max(.18,Math.log10(point.count+1)/Math.log10(max+1))}} title={point.label}>
-        <b>{point.count}</b><small>{datasetBase[point.tool]||point.label}</small>
+        <b>{point.count}</b><small>{point.label||datasetBase[point.tool]}</small>
       </span>
     </React.Fragment>)}
     {running&&<LoaderCircle size={13} className="spin funnel-live" aria-hidden="true"/>}
@@ -46,10 +80,31 @@ export function FollowUps({message,rankings,onFollowUp}){
   const rows=rankings.flatMap(table=>table.rows)
   const name=row=>`${row.name||row.mentor_name}${row.college?`（${row.college}）`:''}`
   const items=[]
+  if(Array.isArray(message.followups)&&message.followups.length){
+    for(const entry of message.followups){
+      if(entry?.text&&entry?.prompt){
+        items.push({text:entry.text,action:()=>onFollowUp(entry.prompt)})
+      }
+    }
+    if(items.length){
+      const deduped=[...new Map(items.map(item=>[item.text,item])).values()]
+      return <div className="answer-followups" aria-label="下一步">{deduped.slice(0,5).map(item=><button key={item.text} onClick={item.action}>{item.text}</button>)}</div>
+    }
+  }
   const saveToLibrary=list=>{
     const mentors=list.map(r=>({name:r.name||r.mentor_name,college:r.college})).filter(m=>m.name)
     if(!workspace?.state||!mentors.length)return onFollowUp('把这份名单里的导师都收藏到我的候选库。')
     workspace.mutate('/workbench/items','POST',{mentors}).then(()=>{workspace.setMessage(`已将 ${mentors.length} 位导师收入候选库`);workspace.open('library')}).catch(()=>onFollowUp('把这份名单里的导师都收藏到我的候选库。'))
+  }
+  if(message.files?.length&&!rows.length){
+    const fmts=new Set(message.files.map(f=>String(f?.format||f?.name?.split('.').pop()||'').toLowerCase()))
+    if(!fmts.has('pdf'))items.push({text:'再导出 PDF 报告',action:()=>onFollowUp('把刚才这份导师名单再导出为一份排版清晰的 PDF 报告。')})
+    if(!fmts.has('xlsx'))items.push({text:'再导出 Excel 表格',action:()=>onFollowUp('把刚才这份导师名单再导出为一份方便筛选的 Excel 表格。')})
+    if(!fmts.has('docx'))items.push({text:'再导出 Word 文档',action:()=>onFollowUp('把刚才这份导师名单再导出为一份方便批注的 Word 文档。')})
+    items.push({text:'全部收入候选库',action:()=>onFollowUp('把刚才导出名单里的导师都收藏到我的候选库。')})
+    items.push({text:'帮第一位写套磁信',action:()=>onFollowUp('帮我给刚才名单里的第一位导师写一封套磁邮件，结合他的研究方向和我的画像，未提供的个人信息留空。')})
+    const deduped=[...new Map(items.map(item=>[item.text,item])).values()]
+    return <div className="answer-followups" aria-label="下一步">{deduped.slice(0,5).map(item=><button key={item.text} onClick={item.action}>{item.text}</button>)}</div>
   }
   if(rows.length>=2)items.push({text:'对决前两位',action:()=>onFollowUp(`把${name(rows[0])}和${name(rows[1])}放在一起对决：按我的画像逐项比较，谁在哪一项胜出，各自最大的风险是什么。`)})
   if(rows.length)items.push({text:'这些人有什么坑？',action:()=>onFollowUp('把这份名单里每位导师评价中的风险和限制条件逐一列出来，给出评价依据，没有风险记录的也说明。')})
@@ -195,7 +250,7 @@ export async function renderShareCard({title,rows,lookup,profile,match}){
     }
   })
   context.fillStyle='#dbe4f0';context.fillRect(72,H-116,W-144,1.5)
-  context.fillStyle='#4b5869';context.font=font(21);context.fillText('基于学生评价与学校公开档案归纳 · 正负面标签如实呈现',72,H-70)
+  context.fillStyle='#4b5869';context.font=font(21);context.fillText('基于学生评价与公开档案整理',72,H-70)
   context.fillStyle='#1d4b8f';context.font=font(21,700);context.textAlign='right';context.fillText(`${APP_NAME} ${APP_EN}`,W-72,H-70);context.textAlign='left'
   return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('择导卡生成失败，请重试')),'image/png'))
 }
@@ -206,7 +261,7 @@ export function ShareCardButton({artifact}){
     setBusy(true)
     try{
       const blob=await renderShareCard({title:artifact.title,rows:artifact.rows,lookup,profile,match})
-      const safeTitle=String(artifact.title||'导师推荐').replace(/[\\/:*?"<>|\r\n]+/g,'_').trim().slice(0,48)||'导师推荐'
+      const safeTitle=sanitizeFilename(artifact.title||'导师推荐','导师推荐').slice(0,48)
       downloadFile(`${APP_NAME}择导卡-${safeTitle}.png`,blob,'image/png')
       if(!isElectronDesktop())toast.success(`已生成 ${APP_NAME}择导卡`)
     }catch(error){
@@ -217,5 +272,3 @@ export function ShareCardButton({artifact}){
   }
   return <button className="share-card-button" onClick={share} disabled={busy} title="生成可分享的择导卡图片"><ImageDown size={14}/>{busy?'生成中…':'择导卡'}</button>
 }
-
-export {usePolaris}

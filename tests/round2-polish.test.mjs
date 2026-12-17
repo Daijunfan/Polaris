@@ -1,21 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { publicMessage, publicMessages, publicText, publicTool } from '../lib/presentation.js'
+import { fileURLToPath } from 'node:url'
+import ExcelJS from 'exceljs'
+import { buildExportFollowUps, buildFunnel, cleanDirectionText, formatDisciplineText, publicActivityList, publicMessage, publicMessages, publicText, publicTool } from '../lib/presentation.js'
 import { loadData } from '../lib/data.js'
 import { splitMarkdownBlocks, updateIncrementalGfmTable, updateStreamingMarkdownBlocks } from '../src/utils/markdown-tables.js'
 import { createAnswerStream, deliveryMessages } from '../server/delivery.js'
 import { distributeColumnWidths, splitWideTable } from '../lib/export/table-layout.js'
 import { renderPdf } from '../lib/export/pdf.js'
+import { renderExcel } from '../lib/export/excel.js'
 import { createExportService, buildWorkspaceReportExportPayload } from '../server/export.js'
 import { validateExportArgs } from '../server/export-tool-def.js'
 import { createStore } from '../server/store.js'
 import { createConfig } from '../server/config.js'
 import { createWorkbench } from '../server/workbench.js'
 import { sanitizeModelMessages } from '../server/context.js'
-import { isMentorSchemaTable } from '../lib/mentor-directory.js'
+import { buildInsights, isMentorSchemaTable } from '../lib/mentor-directory.js'
+import { nameVariants, parseMonthlyStipendRange, parseStudentStipendForRadar, surnameVariants } from '../lib/insights.js'
+import { createToolRuntime } from '../lib/tools.js'
+import { normalizeProfile } from '../lib/profile.js'
+import { MENTOR_FILTER_MAP, filterMentors, matchesMentorQuery } from '../lib/mentor-filters.js'
+import { renameWithRetryAsync } from '../lib/fs-utils.js'
+import { streamCompletion } from '../server/provider.js'
 import { buildCustomDocument, buildDossierDocument, buildChatDocument, buildFromMentors, buildComparisonDocument, exportDocument } from '../lib/export/index.js'
 import { nextStreamPrefix } from '../src/utils/stream-prefix.js'
 import { createApplication, startServer } from '../server/index.mjs'
@@ -1626,5 +1637,989 @@ test('导出文件名保留、deliveryMessages 导出上下文透传与 ?inline=
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- Round 1 深度代码审核与验收修复回归测试 ----
+const projectRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+test('Excel 长单元格拆行续行使用单调游标，绝不被下一条记录覆写', async () => {
+  const longNarrative = Array.from({ length: 45 }, (_, i) => `第${i + 1}段详细培养评价记录与实验说明内容。`).join('\n')
+  const doc = {
+    title: '长单元格续行测试',
+    subtitle: '验证续行不丢失',
+    generatedAt: '2026-12-16',
+    tables: [
+      {
+        sheetName: '导师明细',
+        title: '导师明细',
+        columns: [
+          { key: 'name', label: '导师', type: 'string' },
+          { key: 'review', label: '评价详情', type: 'string' },
+        ],
+        rows: [
+          { name: '导师甲', review: longNarrative },
+          { name: '导师乙', review: '普通简短评价乙' },
+          { name: '导师丙', review: '普通简短评价丙' },
+        ],
+      },
+    ],
+  }
+  const buffer = await renderExcel(doc)
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buffer)
+  const ws = wb.getWorksheet('导师明细')
+  assert.ok(ws, '应生成导师明细工作表')
+
+  const rowValues = []
+  ws.eachRow(row => {
+    rowValues.push([String(row.getCell(1).value ?? ''), String(row.getCell(2).value ?? '')])
+  })
+  const idxJia = rowValues.findIndex(([c1]) => c1 === '导师甲')
+  const idxCont = rowValues.findIndex(([c1]) => c1 === '（续）')
+  const idxYi = rowValues.findIndex(([c1]) => c1 === '导师乙')
+  const idxBing = rowValues.findIndex(([c1]) => c1 === '导师丙')
+  assert.ok(idxJia >= 0 && idxCont > idxJia && idxYi > idxCont && idxBing > idxYi)
+  const joinedJiaReview = rowValues.slice(idxJia, idxYi).map(([, c2]) => c2).join('')
+  assert.match(joinedJiaReview, /第1段详细培养评价记录/)
+  assert.match(joinedJiaReview, /第45段详细培养评价记录/)
+  assert.equal(rowValues[idxYi][1], '普通简短评价乙')
+  assert.equal(rowValues[idxBing][1], '普通简短评价丙')
+})
+
+test('Electron 主进程消除 loadMainWindowWithRetry 与 did-fail-load 竞态并修复 activate 判空', () => {
+  const mainSrc = fs.readFileSync(path.join(projectRootDir, 'electron', 'main.mjs'), 'utf8')
+  assert.match(mainSrc, /let initialLoading = false/)
+  assert.match(mainSrc, /if \(!isMainFrame \|\| errorCode === -3 \|\| win\.isDestroyed\(\) \|\| initialLoading\) return/)
+  assert.match(mainSrc, /win\.webContents\.on\('did-finish-load',[\s\S]*failReloads = 0/)
+  assert.match(mainSrc, /win\.on\('closed',[\s\S]*clearFailReloadTimer\(\)/)
+  assert.match(mainSrc, /app\.on\('activate',[\s\S]*\(!mainWindow \|\| mainWindow\.isDestroyed\(\)\)/)
+})
+
+test('agent.js best-effort 交付补 push assistant 且 deliver 不覆写末尾 tool 消息', () => {
+  const agentSrc = fs.readFileSync(path.join(projectRootDir, 'server', 'agent.js'), 'utf8')
+  assert.match(agentSrc, /if\(chat\.modelMessages\.at\(-1\)\?\.role==='assistant'\)chat\.modelMessages\[chat\.modelMessages\.length-1\]=reply\s*else chat\.modelMessages\.push\(reply\)/)
+  assert.match(agentSrc, /chat\.modelMessages\.push\(\{role:'assistant',content:fallbackPlan\}\)\s*return await deliver\(fallbackPlan\)/)
+})
+
+test('SSE heartbeat 检查 writableEnded 且 provider 跳过偶发非 JSON SSE 帧', async () => {
+  const indexSrc = fs.readFileSync(path.join(projectRootDir, 'server', 'index.mjs'), 'utf8')
+  assert.match(indexSrc, /if \(!res\.destroyed && !res\.writableEnded\) res\.write\(': keep-alive\\n\\n'\)\s*else clearInterval\(heartbeat\)/)
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write('data: {not-valid-json\n\n')
+    res.write('data: "scalar-ping"\n\n')
+    res.write('data: {"choices":[{"delta":{"content":"正常输出"},"finish_reason":null}]}\n\n')
+    res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+    res.write('data: [DONE]\n\n')
+    res.end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  try {
+    const chunks = []
+    const msg = await streamCompletion(
+      { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'test-key', model: 'mock-model', reasoningEffort: 'off' },
+      [{ role: 'user', content: 'hi' }],
+      [],
+      { onDelta: t => chunks.push(t) },
+    )
+    assert.equal(msg.content, '正常输出')
+    assert.deepEqual(chunks, ['正常输出'])
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('renameWithRetryAsync 对瞬态 EPERM/EBUSY/EACCES 退避重试，非瞬态错误立即抛出', async () => {
+  let attempts = 0
+  const delays = []
+  await renameWithRetryAsync('a.tmp', 'a.out', {
+    rename: async () => {
+      attempts += 1
+      if (attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      if (attempts === 2) throw Object.assign(new Error('perm'), { code: 'EPERM' })
+    },
+    sleep: async ms => { delays.push(ms) },
+    baseDelayMs: 5,
+  })
+  assert.equal(attempts, 3)
+  assert.deepEqual(delays, [5, 10])
+
+  await assert.rejects(
+    () => renameWithRetryAsync('a.tmp', 'a.out', {
+      rename: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) },
+      sleep: async () => {},
+    }),
+    err => err.code === 'ENOENT',
+  )
+})
+
+test('workbench reports/*.json 写入后按数量上限自动裁剪旧文件', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-report-prune-'))
+  try {
+    const data = loadData()
+    const store = createStore(dir, { lock: false })
+    const wb = createWorkbench({ store, data })
+    const reportsDir = path.join(dir, 'reports')
+    for (let i = 0; i < 125; i++) {
+      const f = path.join(reportsDir, `old-${String(i).padStart(3, '0')}.json`)
+      await fsp.writeFile(f, JSON.stringify({ id: `old-${i}` }))
+      const t = new Date(Date.now() - (200 - i) * 1000)
+      await fsp.utimes(f, t, t)
+    }
+    wb.execute({
+      action: 'report',
+      format: 'md',
+      mentors: [{ name: '付俊松', college: '网络空间安全学院' }],
+    })
+    const remaining = (await fsp.readdir(reportsDir)).filter(name => name.endsWith('.json'))
+    assert.ok(remaining.length <= 120, `reports 目录应裁剪到 ≤120 份，实际 ${remaining.length}`)
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('检索漏斗单调递减、不重名，且已自动恢复的内部工具重试不暴露红叉错误', () => {
+  const rawActivity = [
+    { id: 'a1', kind: 'tool', label: '检索相关方向与导师 · 网安', status: 'complete', tool: 'search', count: 111, startedAt: '2026-12-16T00:00:00Z', finishedAt: '2026-12-16T00:00:01Z' },
+    { id: 'a2', kind: 'tool', label: '查阅导师资料', status: 'complete', tool: 'query', dataset: 'mentors', count: 131, startedAt: '2026-12-16T00:00:01Z', finishedAt: '2026-12-16T00:00:02Z' },
+    { id: 'a3', kind: 'tool', label: '筛选查询结果 · 付俊松', status: 'error', startedAt: '2026-12-16T00:00:02Z', finishedAt: '2026-12-16T00:00:03Z' },
+    { id: 'a4', kind: 'tool', label: '筛选查询结果', status: 'complete', tool: 'query', count: 24, startedAt: '2026-12-16T00:00:03Z', finishedAt: '2026-12-16T00:00:04Z' },
+    { id: 'a5', kind: 'tool', label: '筛选查询结果 · 复核', status: 'complete', tool: 'query', count: 8, startedAt: '2026-12-16T00:00:04Z', finishedAt: '2026-12-16T00:00:05Z' },
+    { id: 'a6', kind: 'tool', label: '整理对比表', status: 'complete', tool: 'visualize', count: 5, startedAt: '2026-12-16T00:00:05Z', finishedAt: '2026-12-16T00:00:06Z' },
+  ]
+  const funnel = buildFunnel(rawActivity)
+  assert.deepEqual(funnel.map(s => s.count), [111, 24, 8, 5])
+  assert.deepEqual(funnel.map(s => s.label), ['相关方向', '条件筛选', '精细复核', '最终名单'])
+
+  const cleaned = publicActivityList(rawActivity, { messageStatus: 'complete' })
+  assert.ok(!cleaned.some(s => s.status === 'error'))
+  assert.equal(cleaned.find(s => s.id === 'a2')?.count, undefined)
+
+  const msg = publicMessage({
+    id: 'm1',
+    role: 'assistant',
+    status: 'complete',
+    content: '推荐完毕。',
+    tools: [
+      { id: 't1', name: 'query', status: 'error', summary: 'bad col' },
+      { id: 't2', name: 'query', status: 'complete', summary: '8 / 8 条' },
+    ],
+    activity: rawActivity,
+    artifacts: [],
+    sources: [],
+  })
+  assert.ok(!msg.tools.some(t => t.status === 'error'))
+  assert.deepEqual(msg.funnel.map(s => s.count), [111, 24, 8, 5])
+
+  const failedMsg = publicMessage({
+    id: 'm2',
+    role: 'assistant',
+    status: 'error',
+    content: '',
+    error: '模型请求失败',
+    tools: [{ id: 't1', name: 'query', status: 'error', summary: '失败' }],
+    activity: [{ id: 'a1', kind: 'tool', label: '筛选', status: 'error', startedAt: '2026-12-16T00:00:00Z' }],
+    artifacts: [],
+    sources: [],
+  })
+  assert.equal(failedMsg.activity[0].status, 'error')
+  assert.equal(failedMsg.tools[0].status, 'error')
+})
+
+test('对话内文件导出后生成贴合导出场景的追问建议，不再推荐无关的“有类似的导师吗？”', () => {
+  const xlsxFollowups = buildExportFollowUps([{ id: 'e1', name: '网安推荐.xlsx', format: 'xlsx', count: 5 }])
+  assert.ok(xlsxFollowups.some(item => /PDF/.test(item.text)))
+  assert.ok(xlsxFollowups.some(item => /候选库/.test(item.text)))
+  assert.ok(xlsxFollowups.some(item => /套磁信/.test(item.text)))
+  assert.ok(!xlsxFollowups.some(item => /有类似的导师吗/.test(item.text)))
+
+  const pdfMsg = publicMessage({
+    id: 'm-export',
+    role: 'assistant',
+    status: 'complete',
+    content: '已为你生成「网安推荐.pdf」。',
+    files: [{ id: 'f1', name: '网安推荐.pdf', format: 'pdf', count: 5, url: '/api/exports/f1' }],
+    artifacts: [],
+    sources: [],
+  })
+  assert.ok(Array.isArray(pdfMsg.followups) && pdfMsg.followups.length >= 3)
+  assert.ok(pdfMsg.followups.some(item => /Excel/.test(item.text)))
+  assert.ok(!pdfMsg.followups.some(item => /有类似的导师吗/.test(item.text)))
+})
+
+test('/api/insights 首屏 JSON 显著瘦身、/api/sources/:id 支持按导师筛选与友好文案、回收站支持永久删除与清空', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-http-r1-'))
+  const data = loadData()
+  const store = createStore(dir, { lock: false })
+  const app = createApplication({ data, store })
+  const server = http.createServer(app.handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    const rawFull = buildInsights(data)
+    const rawBytes = Buffer.byteLength(JSON.stringify({ mentors: rawFull.mentors, count: rawFull.count }))
+    const insightsRes = await fetch(`${base}/api/insights`)
+    assert.equal(insightsRes.status, 200)
+    const insightsText = await insightsRes.text()
+    const slimBytes = Buffer.byteLength(insightsText)
+    assert.ok(slimBytes < rawBytes * 0.55, `瘦身后体量应下降 ≥45%（raw=${rawBytes}, slim=${slimBytes}）`)
+    const insightsBody = JSON.parse(insightsText)
+    assert.equal(insightsBody.count, rawFull.count)
+    const sample = insightsBody.mentors['网络空间安全学院:付俊松']
+    assert.ok(sample && sample.name === '付俊松')
+    assert.equal(sample.profile_evidence, undefined)
+    assert.equal(sample.research_evidence, undefined)
+    assert.equal(sample.training_evidence, undefined)
+    assert.equal(sample.source_ids, undefined)
+    assert.ok(rawFull.mentors['网络空间安全学院:付俊松'].profile_evidence !== undefined)
+
+    const s1 = await (await fetch(`${base}/api/sources/S1`)).json()
+    assert.equal(s1.truncated, true)
+    assert.equal(s1.entries.length, 20)
+    assert.doesNotMatch(s1.protection_notice, /Agent API|搬迁|抓取/)
+
+    const fuRes = await (await fetch(`${base}/api/sources/S1?mentor=${encodeURIComponent('傅俊松')}`)).json()
+    assert.equal(fuRes.truncated, false)
+    assert.ok(fuRes.entries.length >= 1)
+    assert.ok(fuRes.entries.some(e => e.title.includes('付俊松')))
+    assert.equal(fuRes.filtered_by?.mentor, '傅俊松')
+
+    const luRes = await (await fetch(`${base}/api/sources/S1?mentor=${encodeURIComponent('卢效峰')}`)).json()
+    assert.equal(luRes.truncated, false)
+    assert.ok(luRes.entries.length >= 1)
+    assert.ok(luRes.entries.some(e => e.title.includes('芦效峰')))
+
+    const c1 = await (await fetch(`${base}/api/chats`, { method: 'POST' })).json()
+    const c2 = await (await fetch(`${base}/api/chats`, { method: 'POST' })).json()
+    await fetch(`${base}/api/chats/${c1.id}`, { method: 'DELETE' })
+    await fetch(`${base}/api/chats/${c2.id}`, { method: 'DELETE' })
+    assert.equal((await (await fetch(`${base}/api/chats?deleted=1`)).json()).chats.length, 2)
+
+    const permOne = await fetch(`${base}/api/chats/${c1.id}?permanent=1`, { method: 'DELETE' })
+    assert.equal(permOne.status, 200)
+    assert.equal((await permOne.json()).permanent, true)
+    assert.equal((await (await fetch(`${base}/api/chats?deleted=1`)).json()).chats.length, 1)
+
+    const emptyRes = await fetch(`${base}/api/chats?deleted=1`, { method: 'DELETE' })
+    assert.equal(emptyRes.status, 200)
+    assert.equal((await emptyRes.json()).cleared, 1)
+    assert.equal((await (await fetch(`${base}/api/chats?deleted=1`)).json()).chats.length, 0)
+  } finally {
+    await app.cancelAll()
+    await new Promise(resolve => server.close(resolve))
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('同音姓映射、互斥标签零冲突、雷达维度补全、博导不入警示区、大模型口径一致及多位实际带教', () => {
+  const data = loadData()
+  const { list, mentors } = buildInsights(data)
+
+  assert.ok(nameVariants('卢效峰').includes('芦效峰'))
+  assert.ok(nameVariants('傅俊松').includes('付俊松'))
+  assert.ok(nameVariants('萧明').includes('肖明'))
+  assert.ok(nameVariants('严明').includes('阎明'))
+  assert.ok(nameVariants('代明').includes('戴明'))
+  assert.ok(nameVariants('章明').includes('张明'))
+  const luHits = filterMentors(list, { query: '卢效峰' })
+  assert.ok(luHits.some(m => m.name === '芦效峰'))
+
+  const exclusivePairs = [
+    ['no_clock', 'clock'],
+    ['internship_ok', 'no_internship'],
+    ['personal', 'nominal'],
+    ['clock', 'free_time'],
+    ['high_pay', 'low_pay'],
+  ]
+  for (const m of list) {
+    for (const [a, b] of exclusivePairs) {
+      assert.ok(!(m.flags.some(f => f.id === a) && m.flags.some(f => f.id === b)), `${m.name}(${m.college}) 互斥标签冲突 ${a}+${b}`)
+    }
+    for (const f of m.flags) {
+      if (f.id === 'doctoral') assert.equal(f.tone, 'qual', `${m.name} 可带博士不应归入 ${f.tone}`)
+    }
+    assert.doesNotMatch(String(m.watch_flags || ''), /可带博士/)
+    assert.doesNotMatch(String(m.red_flags || ''), /可带博士/)
+  }
+
+  const liuLiang = mentors['计算机学院:刘亮']
+  assert.ok(liuLiang)
+  assert.ok(!(liuLiang.flags.some(f => f.id === 'clock') && liuLiang.flags.some(f => f.id === 'no_clock')))
+
+  for (const key of ['网络空间安全学院:芦效峰', '计算机学院:傅慧源']) {
+    const m = mentors[key]
+    assert.ok(m)
+    assert.ok(m.fingerprint.funding?.value != null, `${key} 经费补助维度不应为空`)
+    assert.ok(m.fingerprint.freedom?.value != null, `${key} 时间自由维度不应为空`)
+  }
+
+  const llmChipCount = list.filter(m => MENTOR_FILTER_MAP.get('dir_llm').test(m)).length
+  const llmQueryCount = list.filter(m => matchesMentorQuery(m, '大模型')).length
+  assert.equal(llmQueryCount, llmChipCount)
+
+  const ma = mentors['计算机学院:马华东']
+  assert.ok(ma)
+  assert.deepEqual(ma.supervisors.map(s => s.name), ['傅慧源', '赵东'])
+  assert.deepEqual(ma.supervisor.names, ['傅慧源', '赵东'])
+  assert.equal(ma.actual_supervisor, '傅慧源、赵东')
+})
+
+// ---- Round 2 审核与验收修复回归测试 ----
+
+test('workbench.snapshot() 与 read 返回的方案快照包含轻量 keys 与 names', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-snap-keys-'))
+  try {
+    const data = loadData()
+    const store = createStore(dir, { lock: false })
+    const wb = createWorkbench({ store, data })
+    wb.addItems([
+      { name: '付俊松', college: '网络空间安全学院' },
+      { name: '芦效峰', college: '网络空间安全学院' },
+    ])
+    wb.setComparison([
+      { name: '付俊松', college: '网络空间安全学院' },
+      { name: '芦效峰', college: '网络空间安全学院' },
+    ])
+    const snapState = wb.addSnapshot('网安双人精选', '优先实习与平衡')
+    assert.equal(snapState.snapshots.length, 1)
+    const saved = snapState.snapshots[0]
+    assert.equal(saved.count, 2)
+    assert.deepEqual(saved.names, ['付俊松', '芦效峰'])
+    assert.equal(saved.keys.length, 2)
+    assert.ok(saved.keys.every(k => typeof k === 'string' && k.length > 0))
+    assert.equal(saved.rows, undefined, '快照列表摘要不应携带重量级 rows')
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('parseStudentStipendForRadar 排除年份/985/211/房间号误判，同时保留真实学生月补助解析', () => {
+  assert.equal(parseStudentStipendForRadar('2025年停发补助'), null)
+  assert.equal(parseStudentStipendForRadar('2024年起按国家最低标准发放'), null)
+  assert.equal(parseStudentStipendForRadar('985生源有补贴，211背景视情况而定'), null)
+  assert.equal(parseStudentStipendForRadar('2023级在明光楼315室按组内规定'), null)
+  assert.equal(parseStudentStipendForRadar('企业按月给导师8000元，无额外学生补助'), null)
+  assert.equal(parseStudentStipendForRadar('企业按月给导师8000元，而学生本人每月实际到手仅800元。'), 800)
+  assert.equal(parseStudentStipendForRadar('研一每月300元，研二每月500元，研三每月800元。'), 800)
+  assert.equal(parseStudentStipendForRadar('各项合计约1000元，参与导师项目的话还能再加。'), 1000)
+  assert.equal(parseStudentStipendForRadar('硕士阶段每月补贴四百元，博士为六百元。'), 600)
+  assert.equal(parseStudentStipendForRadar('补助根据项目规模与难度发放，金额约为500—2000元。'), 2000)
+  assert.equal(parseStudentStipendForRadar('每月2000元。'), 2000)
+
+  const data = loadData()
+  const { mentors } = buildInsights(data)
+  const he = mentors['人工智能学院:何召锋']
+  assert.ok(he, '应存在人工智能学院何召锋')
+  assert.equal(he.fingerprint.funding?.value, 5, '何召锋 500—2000 元补助不应被年份正则误删，资助维应为 5')
+})
+
+test('学生分数/录取查询自动中文化 recommended/exam 并生成贴合场景的追问建议', () => {
+  const cleaned = publicText('晏子尧在名册中招生类型为 recommended，属于推免（recommended），而非录取类型：exam。')
+  assert.doesNotMatch(cleaned, /\brecommended\b|\bexam\b/i)
+  assert.match(cleaned, /招生类型为 推免/)
+  assert.match(cleaned, /录取类型：统考/)
+
+  const studentMsg = publicMessage(
+    {
+      id: 'm-student',
+      role: 'assistant',
+      status: 'complete',
+      content: '晏子尧为推免生，招生类型为 recommended，无初试成绩记录。',
+      tools: [{ id: 't1', name: 'query', args: { from: 'students' }, status: 'complete', summary: '1 / 1 条' }],
+      artifacts: [],
+      sources: [],
+    },
+    { question: '看看晏子尧的考研分数' },
+  )
+  assert.doesNotMatch(studentMsg.content, /\brecommended\b/i)
+  assert.ok(Array.isArray(studentMsg.followups) && studentMsg.followups.length >= 2)
+  assert.ok(studentMsg.followups.some(item => /分数分布|冲稳保/.test(item.text)))
+  assert.ok(!studentMsg.followups.some(item => /有类似的导师吗/.test(item.text)))
+})
+
+test('单字同音姓搜索生效：萧→肖、卢→芦、傅→付', () => {
+  const data = loadData()
+  const { list } = buildInsights(data)
+  assert.ok(surnameVariants('萧').includes('肖'))
+  assert.ok(surnameVariants('卢').includes('芦'))
+  assert.ok(surnameVariants('傅').includes('付'))
+
+  const xiaoHits = filterMentors(list, { query: '萧' })
+  assert.ok(xiaoHits.length >= 5, `搜单字“萧”应命中多位肖姓导师，实际 ${xiaoHits.length}`)
+  assert.ok(xiaoHits.some(m => m.name.startsWith('肖')))
+  assert.ok(filterMentors(list, { query: '卢' }).some(m => m.name === '芦效峰'))
+  assert.ok(filterMentors(list, { query: '傅' }).some(m => m.name === '付俊松'))
+})
+
+test('裸 HTML 标签剥离、图表上方指向纠偏与流式尾句防截断', () => {
+  // 1. Bare <details><summary>...</summary></details> stripped in publicText & streaming, inline code preserved
+  const rawHtml = '推荐结论如下。\n\n<details> <summary>网安学院综合培养体验推荐（5位）</summary></details>\n\n详见上方名单；示例代码 `<details>` 保留。'
+  const cleanedHtml = publicText(rawHtml, { tables: [rankingArtifact] })
+  assert.doesNotMatch(cleanedHtml.replace(/`[^`]+`/g, ''), /<details|<summary|<\/details|<\/summary/i)
+  assert.match(cleanedHtml, /`<details>`/)
+
+  const htmlFrames = []
+  const htmlStream = createAnswerStream((_d, full) => htmlFrames.push(full), '', [rankingArtifact], '网安导师推荐')
+  for (const ch of '推荐结论。\n\n<details> <summary>网安推荐（5位）</summary></details>\n\n名单见下表，对比见下方表格与柱状图。') {
+    htmlStream.write(ch)
+  }
+  htmlStream.finish()
+  assert.ok(htmlFrames.every(f => !/<details|<summary/i.test(f)), '流式过程绝不能闪现原始 HTML 标签')
+  assert.match(htmlFrames.at(-1), /名单见上表/)
+  assert.match(htmlFrames.at(-1), /见上方表格与柱状图/)
+  assert.doesNotMatch(htmlFrames.at(-1), /见下表|下方表格/)
+
+  // File card downward pointer must stay intact when no artifact tables or referencing 文件卡片
+  assert.match(publicText('双击下方文件卡片打开查看。', { tables: [rankingArtifact] }), /下方文件卡片/)
+
+  // 2. Delivery prompt explicitly states tables/charts are ABOVE prose and forbids HTML tags
+  const dMsgs = deliveryMessages(
+    { latestUserText: '网安导师推荐', messages: [{ role: 'user', content: '网安导师推荐' }] },
+    { artifacts: [rankingArtifact], tools: [], files: [], content: '' },
+    '',
+    [],
+    [],
+  )
+  assert.match(dMsgs[0].content, /渲染在本段正文上方/)
+  assert.match(dMsgs[0].content, /见上方名单\/表格\/图表/)
+  assert.match(dMsgs[0].content, /<details>/)
+
+  // 3. Streaming clause strip after "，但" must never leave a dangling half-sentence
+  const truncFrames = []
+  const truncStream = createAnswerStream((_d, full) => truncFrames.push(full), '', [rankingArtifact], '对比几位网安导师')
+  for (const ch of '南国顺的纪录居全院第 1，但记录中未单独列出实习安排。') {
+    truncStream.write(ch)
+  }
+  truncStream.finish()
+  assert.equal(truncFrames.at(-1), '南国顺的纪录居全院第 1。')
+  assert.ok(!truncFrames.some(f => /，但$/.test(f)), '流式过程不应提前吐出悬空连词“，但”')
+})
+
+test('store purge/emptyTrash 落盘前先置 indexDirty，且 lib/plans.js 无遗留死导出', async () => {
+  const storeSrc = fs.readFileSync(path.join(projectRootDir, 'server', 'store.js'), 'utf8')
+  assert.match(storeSrc, /purge\(id\)[\s\S]*?indexDirty = true\s*searchDirty = true\s*persistIndexNow\(\)/)
+  assert.match(storeSrc, /emptyTrash\(\)[\s\S]*?indexDirty = true\s*searchDirty = true\s*persistIndexNow\(\)/)
+  const plansMod = await import('../lib/plans.js')
+  assert.equal(plansMod.planError, undefined)
+  assert.equal(plansMod.featureNames, undefined)
+})
+
+test('Round 1 #1：/api/sources/:id 对结构化表格来源按 mentor/q 精准过滤并统一 matched_entries', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-r1-sources-'))
+  const store = createStore(tmpDir, { lock: false })
+  const data = loadData()
+  const app = createApplication({ store, data })
+  const srv = http.createServer(app.handler)
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  try {
+    const yang = await (await fetch(`${base}/api/sources/S3?mentor=${encodeURIComponent('杨文川')}`)).json()
+    assert.ok(yang.table && Array.isArray(yang.table.rows))
+    assert.ok(yang.table.rows.length >= 2, '杨文川在 S3 分班表中应有多条关联记录')
+    assert.equal(yang.matched_entries, yang.table.rows.length)
+    assert.equal(yang.matched_table_rows, yang.table.rows.length)
+    assert.ok(yang.total_table_rows > yang.table.rows.length)
+    assert.ok(yang.table.rows.every(row => row.mentor_name === '杨文川'))
+    assert.deepEqual(yang.filtered_by, { mentor: '杨文川' })
+
+    const fuHomophone = await (await fetch(`${base}/api/sources/S3?mentor=${encodeURIComponent('傅俊松')}`)).json()
+    assert.ok(fuHomophone.table.rows.length >= 1)
+    assert.equal(fuHomophone.matched_entries, fuHomophone.table.rows.length)
+    assert.ok(fuHomophone.table.rows.every(row => row.mentor_name === '付俊松'))
+
+    const studentQ = await (await fetch(`${base}/api/sources/S3?q=${encodeURIComponent('晏子尧')}`)).json()
+    assert.equal(studentQ.matched_entries, 1)
+    assert.equal(studentQ.table.rows.length, 1)
+    assert.equal(studentQ.table.rows[0].student_name, '晏子尧')
+    assert.equal(studentQ.table.rows[0].mentor_name, '吕昕晨')
+
+    const miss = await (await fetch(`${base}/api/sources/S3?mentor=${encodeURIComponent('不存在导师甲')}`)).json()
+    assert.equal(miss.matched_entries, 0)
+    assert.equal(miss.table.rows.length, 0)
+  } finally {
+    await app.cancelAll()
+    await new Promise(resolve => srv.close(resolve))
+    await fsp.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Round 1 #2：分档月补助数值解析在查询/图表/洞察/工作台一致生效且无年份/985误判', () => {
+  assert.deepEqual(parseMonthlyStipendRange('研一每月500元，研二每月1000元。'), { min: 500, max: 1000 })
+  assert.deepEqual(parseMonthlyStipendRange('研一每月300元，研二每月500元，研三每月800元。'), { min: 300, max: 800 })
+  assert.deepEqual(parseMonthlyStipendRange('硕士阶段每月补贴四百元，博士为六百元；一旦表现不理想，补贴就会被停发。'), { min: 400, max: 600 })
+  assert.deepEqual(parseMonthlyStipendRange('硕士研究生每月600—1500元，依据工作量核定，且发放较为及时。'), { min: 600, max: 1500 })
+  assert.deepEqual(parseMonthlyStipendRange('项目方向每月1000元，研究方向每月800元。'), { min: 800, max: 1000 })
+  assert.equal(parseMonthlyStipendRange('2025年每月停发补助'), null)
+  assert.equal(parseMonthlyStipendRange('985生源每月按情况发放'), null)
+  assert.equal(parseMonthlyStipendRange('企业按月给导师8000元，而学生本人每月实际到手仅800元。'), null)
+  assert.equal(parseMonthlyStipendRange('硕士一年级每月大约1000元；实习酬劳按天结算，每天在200元以上。'), null)
+
+  const data = loadData()
+  const runtime = createToolRuntime(data)
+  const q = runtime.execute('query', {
+    from: 'mentors',
+    filters: [{ field: 'name', op: 'in', value: ['付俊松', '杨文川', '刘建毅', '郭燕慧', '芦效峰'] }],
+    select: ['name', 'rating', 'stipend_monthly_min', 'stipend_monthly_max', 'stipend_text'],
+  })
+  const liu = q.rows.find(r => r.name === '刘建毅')
+  const lu = q.rows.find(r => r.name === '芦效峰')
+  assert.equal(liu.stipend_monthly_min, 500)
+  assert.equal(liu.stipend_monthly_max, 1000)
+  assert.equal(lu.stipend_monthly_min, 300)
+  assert.equal(lu.stipend_monthly_max, 800)
+
+  const chart = runtime.execute('visualize', {
+    from: q.ref,
+    type: 'bar',
+    x: 'name',
+    y: ['stipend_monthly_max', 'rating'],
+    title: '网安五位导师补助与评分对比',
+  })
+  assert.equal(chart.artifact.rows.find(r => r.name === '刘建毅').stipend_monthly_max, 1000)
+
+  const { mentors } = buildInsights(data)
+  const liuInsight = mentors['网络空间安全学院:刘建毅']
+  assert.equal(liuInsight.stipend_monthly_min, 500)
+  assert.equal(liuInsight.stipend_monthly_max, 1000)
+  assert.equal(liuInsight.stipend, 1000)
+})
+
+test('Round 1 #3：学生跨表直查提示、长对话空查早停与未命中导师追问胶囊修复', async () => {
+  const data = loadData()
+  const runtime = createToolRuntime(data)
+
+  // 1. Cross-dataset hints prevent blind loops when querying exams/mentors/search for a recommended student
+  const examMiss = runtime.execute('query', { from: 'exams', filters: [{ field: 'student_name', op: 'eq', value: '晏子尧' }] })
+  assert.equal(examMiss.rows.length, 0)
+  assert.ok(examMiss.notes.some(n => n.includes('students') && n.includes('吕昕晨') && /推免|保研/.test(n)), `应提示晏子尧在 students 中: ${JSON.stringify(examMiss.notes)}`)
+
+  const mentorMiss = runtime.execute('query', { from: 'mentors', filters: [{ field: 'name', op: 'eq', value: '晏子尧' }] })
+  assert.equal(mentorMiss.rows.length, 0)
+  assert.ok(mentorMiss.notes.some(n => n.includes('students') && n.includes('吕昕晨')))
+
+  const searchMiss = runtime.execute('search', { terms: ['晏子尧'] })
+  assert.equal(searchMiss.rows.length, 0)
+  assert.ok(searchMiss.notes.some(n => n.includes('students') && n.includes('吕昕晨')))
+
+  // 2. Follow-up chips hide "查看该导师的培养评价" when not found or no mentor matched
+  const notFoundMsg = publicMessage(
+    {
+      id: 'm-miss',
+      role: 'assistant',
+      status: 'complete',
+      content: '现有资料中没有晏子尧的考研成绩，也没有查到他作为导师纳入招生名单的记录。',
+      tools: [{ id: 't1', name: 'query', args: { from: 'exams' }, status: 'complete', result: { rows: [], returned: 0, total: 0 } }],
+      artifacts: [],
+      sources: [],
+    },
+    { question: '看看晏子尧的考研分数' },
+  )
+  assert.ok(!notFoundMsg.followups?.some(item => item.text === '查看该导师的培养评价'))
+
+  const unlinkedExamMsg = publicMessage(
+    {
+      id: 'm-unlinked',
+      role: 'assistant',
+      status: 'complete',
+      content: '该考生进入复试，初试成绩 360 分，暂未关联到具体导师。',
+      tools: [{ id: 't1', name: 'query', args: { from: 'exams' }, status: 'complete', result: { rows: [{ student_name: '张*', program: '网络空间安全', mentor_name: null, score_first: 360 }], returned: 1, total: 1 } }],
+      artifacts: [],
+      sources: [],
+    },
+    { question: '看看张*的考研分数' },
+  )
+  assert.ok(!unlinkedExamMsg.followups?.some(item => item.text === '查看该导师的培养评价'))
+
+  const hitMentorMsg = publicMessage(
+    {
+      id: 'm-hit',
+      role: 'assistant',
+      status: 'complete',
+      content: '晏子尧为 2026 年网络与信息安全专业推免生，导师为吕昕晨，无考研初试成绩。',
+      tools: [{ id: 't1', name: 'query', args: { from: 'students' }, status: 'complete', result: { rows: [{ student_name: '晏子尧', mentor_name: '吕昕晨', program: '网络与信息安全' }], returned: 1, total: 1 } }],
+      artifacts: [],
+      sources: [],
+    },
+    { question: '看看晏子尧的考研分数' },
+  )
+  assert.ok(hitMentorMsg.followups?.some(item => item.text === '查看该导师的培养评价'))
+
+  // 3. Long-context direct student lookup & empty-loop early stop via mock LLM server
+  const calls = []
+  let mode = 'student_hit'
+  const mockLlm = http.createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    calls.push(body)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const send = delta => res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: null }] })}\n\n`)
+    const finish = () => {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } })}\n\n`)
+      res.end('data: [DONE]\n\n')
+    }
+    const sys = body.messages[0]?.content || ''
+    if (sys.startsWith('你是北极星，现在向用户交付最终答复')) {
+      send({ content: mode === 'student_hit' ? '晏子尧为网络与信息安全专业2026年推免生，导师为吕昕晨，无初试成绩。[S3]' : '现有资料中未查到该考生的记录。' })
+      finish()
+      return
+    }
+    const toolCount = body.messages.filter(m => m.role === 'tool').length
+    if (mode === 'student_hit') {
+      if (toolCount === 0) {
+        send({ tool_calls: [{ index: 0, id: 'call-stu-1', type: 'function', function: { name: 'query', arguments: JSON.stringify({ from: 'students', filters: [{ field: 'student_name', op: 'eq', value: '晏子尧' }] }) } }] })
+        finish()
+        return
+      }
+      send({ content: '已查到晏子尧为吕昕晨导师推免生，无初试成绩。' })
+      finish()
+      return
+    }
+    // mode === 'empty_loop': keep issuing distinct empty queries unless tool_choice === 'none'
+    if (body.tool_choice === 'none') {
+      send({ content: '现有资料中未查到该考生记录。' })
+      finish()
+      return
+    }
+    const queries = [
+      { from: 'exams', filters: [{ field: 'student_name', op: 'eq', value: '不存在学生甲' }] },
+      { from: 'students', filters: [{ field: 'student_name', op: 'eq', value: '不存在学生甲' }] },
+      { from: 'mentors', filters: [{ field: 'name', op: 'eq', value: '不存在学生甲' }] },
+      { from: 'profiles', filters: [{ field: 'name', op: 'eq', value: '不存在学生甲' }] },
+      { from: 'reviews', filters: [{ field: 'text', op: 'contains', value: '不存在学生甲' }] },
+    ]
+    const nextArgs = queries[toolCount % queries.length]
+    send({ tool_calls: [{ index: 0, id: `empty-${toolCount}`, type: 'function', function: { name: 'query', arguments: JSON.stringify(nextArgs) } }] })
+    finish()
+  })
+  await new Promise(resolve => mockLlm.listen(0, '127.0.0.1', resolve))
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-r1-agent-'))
+  try {
+    const store = createStore(tmpDir, { lock: false })
+    const cfg = { baseUrl: `http://127.0.0.1:${mockLlm.address().port}`, apiKey: 'test', model: 'mock', contextWindow: 128000, reasoningEffort: 'off', reasoningOptions: ['off'] }
+
+    // 3a. Simulate 4-turn chat history asking about 晏子尧
+    const longChat = store.get(store.create().id)
+    for (let i = 1; i <= 3; i++) {
+      longChat.messages.push({ id: `u${i}`, role: 'user', content: `历史问题 ${i}` }, { id: `a${i}`, role: 'assistant', status: 'complete', content: `历史回答 ${i}` })
+      longChat.modelMessages.push({ role: 'user', content: `历史问题 ${i}` }, { role: 'assistant', content: `历史回答 ${i}` })
+    }
+    const ac1 = new AbortController()
+    const res1 = await runAgent({ chat: longChat, text: '看看晏子尧的考研分数', data, dataRevision: 'r1', config: cfg, store, emit: () => {}, signal: ac1.signal })
+    assert.equal(res1.status, 'complete')
+    assert.match(res1.content, /吕昕晨/)
+    assert.ok(calls[0].messages[0].content.includes('直查提示') && calls[0].messages[0].content.includes('晏子尧'))
+    assert.equal(res1.tools.length, 1, '长对话中查晏子尧应一步命中 students')
+
+    // 3b. Empty-loop early stop stops after 3 empty rounds instead of 12 rounds
+    calls.length = 0
+    mode = 'empty_loop'
+    const emptyChat = store.get(store.create().id)
+    const ac2 = new AbortController()
+    const res2 = await runAgent({ chat: emptyChat, text: '看看不存在学生甲的考研分数', data, dataRevision: 'r1', config: cfg, store, emit: () => {}, signal: ac2.signal })
+    assert.equal(res2.status, 'complete')
+    assert.ok(res2.tools.length <= 3, `连续空查应在 3 轮内早停，实际调用 ${res2.tools.length} 次`)
+  } finally {
+    await new Promise(resolve => mockLlm.close(resolve))
+    await fsp.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Round 1 #4：候选库自定义清单重命名 PATCH /api/workbench/lists/:id 校验与持久化', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-r1-lists-'))
+  const store = createStore(tmpDir, { lock: false })
+  const data = loadData()
+  const app = createApplication({ store, data })
+  const srv = http.createServer(app.handler)
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  const postJson = (url, method, body) =>
+    fetch(url, { method, headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify(body) }).then(async r => ({ status: r.status, body: await r.json() }))
+  try {
+    const r1 = await postJson(`${base}/api/workbench/lists`, 'POST', { name: '第一梯队' })
+    assert.equal(r1.status, 200)
+    const r2 = await postJson(`${base}/api/workbench/lists`, 'POST', { name: '保底清单' })
+    assert.equal(r2.status, 200)
+    const listId = r1.body.lists.find(l => l.name === '第一梯队').id
+
+    // Rename succeeds and returns updated workbench snapshot
+    const renamed = await postJson(`${base}/api/workbench/lists/${listId}`, 'PATCH', { name: '  冲刺目标  ' })
+    assert.equal(renamed.status, 200)
+    assert.equal(renamed.body.lists.find(l => l.id === listId).name, '冲刺目标')
+
+    // Reject duplicate name
+    const dup = await postJson(`${base}/api/workbench/lists/${listId}`, 'PATCH', { name: '保底清单' })
+    assert.equal(dup.status, 400)
+    assert.match(dup.body.error, /同名/)
+
+    // Reject empty & overly long name
+    const empty = await postJson(`${base}/api/workbench/lists/${listId}`, 'PATCH', { name: '   ' })
+    assert.equal(empty.status, 400)
+    const tooLong = await postJson(`${base}/api/workbench/lists/${listId}`, 'PATCH', { name: '长'.repeat(81) })
+    assert.equal(tooLong.status, 400)
+
+    // Persisted across reload
+    const freshBoard = createWorkbench({ store: createStore(tmpDir, { lock: false }), data })
+    assert.equal(freshBoard.snapshot().lists.find(l => l.id === listId).name, '冲刺目标')
+  } finally {
+    await app.cancelAll()
+    await new Promise(resolve => srv.close(resolve))
+    await fsp.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Round 1 #5：清洗原始字段多重指导学科前缀、竖线分隔与研究方向尾随逗号', async () => {
+  assert.equal(formatDisciplineText('博士指导学科：指导学科：指导学博学科：083500|软件工程'), '学术博士：083500 · 软件工程')
+  assert.equal(cleanDirectionText('大数据分析、移动与互联网软件,'), '大数据分析、移动与互联网软件')
+  assert.equal(cleanDirectionText('嵌入式人工智能,移动智能感知,智能网络,'), '嵌入式人工智能,移动智能感知,智能网络')
+
+  const data = loadData()
+  const { list } = buildInsights(data)
+  for (const item of list) {
+    if (item.doctoral_evidence) {
+      assert.doesNotMatch(item.doctoral_evidence, /指导学科[：:]\s*指导/, `${item.name} doctoral_evidence 不应含重复前缀`)
+      assert.doesNotMatch(item.doctoral_evidence, /\d{6}\|/, `${item.name} doctoral_evidence 不应残留竖线`)
+    }
+    for (const field of ['directions', 'personal_directions', 'research_areas']) {
+      if (item[field]) {
+        assert.doesNotMatch(item[field], /[,，、;；]\s*$/, `${item.name} ${field} 不应残留尾随标点: ${item[field]}`)
+      }
+    }
+  }
+
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-r1-clean-'))
+  try {
+    const wb = createWorkbench({ store: createStore(tmpDir, { lock: false }), data })
+    const sample = list.find(m => m.name === '卞佳丽') || list[0]
+    const detail = wb.detail(sample.key)
+    assert.doesNotMatch(detail.research_areas || '', /[,，、;；]\s*$/)
+    const docMentor = list.find(m => m.name === '安达')
+    if (docMentor) {
+      const docDetail = wb.detail(docMentor.key)
+      assert.doesNotMatch(docDetail.doctoral_evidence || '', /指导学科[：:]\s*指导|\d{6}\|/)
+      assert.doesNotMatch(docDetail.research_evidence || '', /博士指导学科[：:]\s*指导学科[：:]/)
+    }
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Round 1 #6：择导画像 PUT /api/profile 严格校验 score 字段拒绝中文与非法值', async () => {
+  assert.equal(normalizeProfile({ score: null }).score, null)
+  assert.equal(normalizeProfile({ score: '' }).score, null)
+  assert.equal(normalizeProfile({ score: '   ' }).score, null)
+  assert.equal(normalizeProfile({ score: 385 }).score, 385)
+  assert.equal(normalizeProfile({ score: '402' }).score, 402)
+  assert.throws(() => normalizeProfile({ score: '三百八' }), /0–500/)
+  assert.throws(() => normalizeProfile({ score: '380分' }), /0–500/)
+  assert.throws(() => normalizeProfile({ score: 'abc' }), /0–500/)
+  assert.throws(() => normalizeProfile({ score: -5 }), /0–500/)
+  assert.throws(() => normalizeProfile({ score: 501 }), /0–500/)
+  assert.throws(() => normalizeProfile({ score: true }), /0–500/)
+
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-r1-profile-'))
+  const store = createStore(tmpDir, { lock: false })
+  const app = createApplication({ store, data: loadData() })
+  const srv = http.createServer(app.handler)
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  try {
+    const badRes = await fetch(`${base}/api/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ score: '三百八十分' }),
+    })
+    assert.equal(badRes.status, 400)
+    const badJson = await badRes.json()
+    assert.match(badJson.error, /0–500/)
+
+    const okRes = await fetch(`${base}/api/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ score: '390' }),
+    })
+    assert.equal(okRes.status, 200)
+    const okJson = await okRes.json()
+    assert.equal(okJson.profile.score, 390)
+  } finally {
+    await app.cancelAll()
+    await new Promise(resolve => srv.close(resolve))
+    await fsp.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Real Mid-Run Agent Steer: POST /api/chats/:id/steer 支持运行中实时纠偏、持久化 steers 且不产生已停止报错', async () => {
+  const seenRequests = []
+  let releaseFirstRequest = null
+  const mockLlm = http.createServer(async (req, res) => {
+    if (req.url === '/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ id: 'steer-model', name: 'Steer Model', context_window: 32768, max_output_tokens: 4096 }] }))
+      return
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw || '{}')
+    seenRequests.push(body)
+    const lastUserMsg = [...(body.messages || [])].reverse().find(m => m.role === 'user')?.content || ''
+    const isDelivery = body.messages?.[0]?.content?.startsWith('你是北极星，现在向用户交付最终答复')
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (isDelivery) {
+      const payload = JSON.parse(lastUserMsg)
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: payload.approved_plan || '已完成纠偏答复。' }, finish_reason: null }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`)
+      res.end('data: [DONE]\n\n')
+      return
+    }
+    if (!lastUserMsg.includes('【用户实时引导/纠偏】')) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '正在分析初始问题...' }, finish_reason: null }] })}\n\n`)
+      const timer = setTimeout(() => {
+        if (res.destroyed || res.writableEnded) return
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '未收到引导前的默认回复。' }, finish_reason: null }] })}\n\n`)
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`)
+        res.end('data: [DONE]\n\n')
+      }, 4000)
+      releaseFirstRequest = () => clearTimeout(timer)
+      res.on('close', () => clearTimeout(timer))
+      return
+    }
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '已按实时引导修正为避雷导师清单。' }, finish_reason: null }] })}\n\n`)
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`)
+    res.end('data: [DONE]\n\n')
+  })
+  await new Promise(resolve => mockLlm.listen(0, '127.0.0.1', resolve))
+  const llmUrl = `http://127.0.0.1:${mockLlm.address().port}`
+
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'polaris-steer-test-'))
+  let app, srv
+  try {
+    const store = createStore(tmpDir, { lock: false })
+    store.write('config', {
+      baseUrl: llmUrl,
+      apiKey: 'test-key',
+      model: 'steer-model',
+      reasoningEffort: 'off',
+      models: [{ id: 'steer-model', name: 'Steer Model', contextWindow: 32768, maxOutputTokens: 4096 }],
+    })
+    const cfg = createConfig(store)
+    app = createApplication({ store, config: cfg, data: loadData() })
+    srv = http.createServer(app.handler)
+    await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve))
+    const base = `http://127.0.0.1:${srv.address().port}`
+    const headers = { 'Content-Type': 'application/json', Origin: base }
+    const createRes = await fetch(`${base}/api/chats`, { method: 'POST', headers, body: JSON.stringify({}) })
+    const chat = await createRes.json()
+
+    // 400 on empty steer text
+    const emptyRes = await fetch(`${base}/api/chats/${chat.id}/steer`, { method: 'POST', headers, body: JSON.stringify({ message: '   ' }) })
+    assert.equal(emptyRes.status, 400)
+
+    // 409 when chat is idle (not running)
+    const idleRes = await fetch(`${base}/api/chats/${chat.id}/steer`, { method: 'POST', headers, body: JSON.stringify({ message: '避雷' }) })
+    assert.equal(idleRes.status, 409)
+
+    // Launch slow run (returns SSE stream directly)
+    const sseEvents = []
+    const sseCtrl = new AbortController()
+    const msgRes = await fetch(`${base}/api/chats/${chat.id}/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: '计算机壁垒导师' }),
+      signal: sseCtrl.signal,
+    })
+    assert.equal(msgRes.status, 200)
+    const ssePromise = (async () => {
+      const reader = msgRes.body.getReader()
+      const dec = new TextDecoder()
+      let buf = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        const parts = buf.split('\n\n')
+        buf = parts.pop() || ''
+        for (const part of parts) {
+          const ev = part.match(/^event:\s*(.+)$/m)?.[1]?.trim()
+          const dataLine = part.match(/^data:\s*(.+)$/m)?.[1]
+          if (ev) sseEvents.push({ event: ev, data: dataLine ? JSON.parse(dataLine) : null })
+          if (ev === 'done' || ev === 'error' || ev === 'canceled') return
+        }
+      }
+    })().catch(() => {})
+
+    // Wait until initial LLM request is in-flight, then steer mid-run
+    const waitStart = Date.now()
+    while (seenRequests.length < 1 && Date.now() - waitStart < 5000) {
+      await new Promise(r => setTimeout(r, 30))
+    }
+    assert.ok(seenRequests.length >= 1, '首轮 LLM 请求应已发出')
+
+    const steerRes = await fetch(`${base}/api/chats/${chat.id}/steer`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ message: '是避雷不是壁垒' }),
+    })
+    assert.equal(steerRes.status, 202)
+    const steerJson = await steerRes.json()
+    assert.equal(steerJson.steered, true)
+    assert.equal(steerJson.steer.text, '是避雷不是壁垒')
+
+    await ssePromise
+    sseCtrl.abort()
+
+    assert.ok(sseEvents.some(e => e.event === 'steer'), '应发出 SSE steer 事件')
+    assert.ok(sseEvents.some(e => e.event === 'done'), 'steer 后应正常 done')
+    assert.equal(sseEvents.some(e => e.event === 'canceled'), false, 'steer 不应触发 canceled 事件')
+    assert.ok(
+      seenRequests.some(reqBody => (reqBody.messages || []).some(m => m.role === 'user' && String(m.content).includes('【用户实时引导/纠偏】') && String(m.content).includes('是避雷不是壁垒'))),
+      '后续模型请求应包含实时引导纠偏上下文'
+    )
+
+    const chatRes = await fetch(`${base}/api/chats/${chat.id}`)
+    const chatData = await chatRes.json()
+    const assistantMsg = chatData.messages.findLast(m => m.role === 'assistant')
+    assert.equal(assistantMsg.status, 'complete')
+    assert.match(assistantMsg.content, /已按实时引导修正为避雷导师清单/)
+    assert.equal(assistantMsg.steers?.length, 1)
+    assert.equal(assistantMsg.steers[0].text, '是避雷不是壁垒')
+
+    // Verify PATCH /api/chats/:id { pinned } persists & sorts pinned chat first
+    const chat2Res = await fetch(`${base}/api/chats`, { method: 'POST', headers, body: JSON.stringify({}) })
+    const chat2 = await chat2Res.json()
+    const pinRes = await fetch(`${base}/api/chats/${chat.id}`, { method: 'PATCH', headers, body: JSON.stringify({ pinned: true }) })
+    assert.equal(pinRes.status, 200)
+    const pinJson = await pinRes.json()
+    assert.equal(pinJson.pinned, true)
+    const listRes = await fetch(`${base}/api/chats`)
+    const listJson = await listRes.json()
+    assert.equal(listJson.chats[0].id, chat.id, '置顶对话应排在历史列表最前')
+    assert.equal(listJson.chats[0].pinned, true)
+
+    // Verify POST /api/chats/:id/edit edits the user message in-place & regenerates cleanly
+    const userMsg = chatData.messages.find(m => m.role === 'user')
+    const editRes = await fetch(`${base}/api/chats/${chat.id}/edit`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ messageId: userMsg.id, text: '【用户实时引导/纠偏】计算机避雷导师' }),
+    })
+    assert.equal(editRes.status, 200)
+    // Consume SSE to completion
+    const editReader = editRes.body.getReader()
+    while (!(await editReader.read()).done) {}
+    const afterEditRes = await fetch(`${base}/api/chats/${chat.id}`)
+    const afterEdit = await afterEditRes.json()
+    assert.equal(afterEdit.messages.filter(m => m.role === 'user').length, 1, '编辑首条提问后不应残留旧回合')
+    assert.match(afterEdit.messages[0].content, /计算机避雷导师/)
+    assert.equal(afterEdit.messages.at(-1).status, 'complete')
+  } finally {
+    releaseFirstRequest?.()
+    if (app) await app.cancelAll()
+    if (srv) await new Promise(resolve => srv.close(resolve))
+    await new Promise(resolve => { mockLlm.closeAllConnections(); mockLlm.close(resolve) })
+    await fsp.rm(tmpDir, { recursive: true, force: true })
   }
 })

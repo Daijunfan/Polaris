@@ -20,6 +20,7 @@ import { fieldLabels, mentorComparisonFields } from '../lib/fields.js'
 import { publicMessages, publicSource } from '../lib/presentation.js'
 import { sanitizeFilename } from '../lib/formatting.js'
 import { KNOWN_MENTOR_COLUMNS, isMentorSchemaTable, resolveMentorSelector } from '../lib/mentor-directory.js'
+import { renameWithRetryAsync } from '../lib/fs-utils.js'
 import {
   exportToolDefinition,
   validateExportAction,
@@ -189,7 +190,7 @@ export function createExportService({ store, getData, getWorkbench, getProfile }
     const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomUUID().slice(0, 8)}.tmp`
     try {
       await fsp.writeFile(tmp, content, { mode: 0o600 })
-      await fsp.rename(tmp, filePath)
+      await renameWithRetryAsync(tmp, filePath)
     } catch (error) {
       await fsp.rm(tmp, { force: true }).catch(() => {})
       throw error

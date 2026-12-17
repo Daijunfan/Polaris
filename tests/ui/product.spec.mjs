@@ -119,7 +119,7 @@ test('桌面和手机关键视图无严重可访问性问题，弹窗键盘焦�
     const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
     expect(result.violations.map(v => ({ id: v.id, targets: v.nodes.map(n => n.target) }))).toEqual([])
   }
-  await page.goto('/'); await expect(page.getByRole('heading', { name: '新对话' })).toBeVisible(); await expect(page.getByRole('button',{name:'会员等级与功能'})).toHaveCount(0); await expect(page.getByRole('heading',{name:'选导师，先看清'})).toBeVisible(); await audit()
+  await page.goto('/'); await expect(page.getByRole('heading', { name: '新对话' })).toBeVisible(); await expect(page.getByRole('button',{name:'会员等级与功能'})).toHaveCount(0); await expect(page.getByRole('heading',{name:'北极星'})).toBeVisible(); await audit()
   await comparison(page); await audit()
   const citation = page.getByRole('button', { name: '查看资料来源 1', exact: true }).first()
   await citation.click(); await page.keyboard.press('Escape'); await expect(citation).toBeFocused()

@@ -1,6 +1,7 @@
 import {APP_NAME} from '../../lib/brand.js'
 import React, { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Download, Maximize2, Table2, ChartNoAxesCombined } from 'lucide-react'
+import { Check, Copy, Download, FileSpreadsheet, Maximize2, Table2, ChartNoAxesCombined } from 'lucide-react'
+import { copyTextToClipboard } from '../utils/clipboard.js'
 import { downloadFile } from '../api.js'
 import DataTable from './DataTable.jsx'
 import { display, resultTitle, csvText } from '../presentation.js'
@@ -27,15 +28,37 @@ export function pointColors(artifact) {
   const entries = values.map((value,i) => ({value,label:display(value,column),color:categoryPalette[i]||`hsl(${i*137.5%360} 58% 46%)`}))
   return {label:colLabel,numeric:false,entries,color:value=>entries.find(e=>e.value===value)?.color||'#94a3b8'}
 }
-function axisRange(min, max) {
-  if (min === 0 && max === 0) return { min: 0, max: 5, ticks: [0, 1, 2, 3, 4, 5] }
+function axisRange(min, max, { integerOnly = false } = {}) {
+  if (min === 0 && max === 0) return { min: 0, max: integerOnly ? 2 : 5, ticks: integerOnly ? [0, 1, 2] : [0, 1, 2, 3, 4, 5] }
   const span = max > min ? max - min : Math.max(1, Math.abs(min) * 0.2 || 1)
   const raw = span / 5, unit = 10 ** Math.floor(Math.log10(raw))
-  const step = [1, 2, 5, 10].find(n => n * unit >= raw) * unit
+  let step = [1, 2, 5, 10].find(n => n * unit >= raw) * unit
+  if (integerOnly) {
+    step = Math.max(1, Math.ceil(step))
+    const start = Math.floor(min / step) * step
+    const end = Math.max(start + step, Math.ceil((max > min ? max : min + step) / step) * step)
+    const count = Math.max(1, Math.round((end - start) / step))
+    return { min: start, max: end, ticks: Array.from({ length: count + 1 }, (_, i) => start + i * step) }
+  }
   const start = Number((Math.floor(min / step) * step).toPrecision(12))
   const end = Number((Math.ceil((max > min ? max : min + step) / step) * step).toPrecision(12))
   const count = Math.max(1, Math.round((end - start) / step))
   return { min: start, max: end, ticks: Array.from({ length: count + 1 }, (_, i) => Number((start + i * step).toPrecision(12))) }
+}
+function shouldUseIntegerTicks(nums, cols = []) {
+  if (!nums.length || !nums.every(v => Number.isInteger(v))) return false
+  const min = Math.min(0, ...nums), max = Math.max(0, ...nums)
+  if (max - min <= 10) return true
+  return cols.some(c => /(?:^|_)(?:count|students?|mentors?|num)$|人数|条数|数量/.test(`${c?.key || ''} ${c?.label || ''}`))
+}
+function hasMixedScaleSeries(rows, yKeys) {
+  if (!Array.isArray(yKeys) || yKeys.length < 2) return false
+  const maxes = yKeys.map(key => {
+    const vals = rows.map(r => r[key]).filter(v => typeof v === 'number' && Number.isFinite(v))
+    return vals.length ? Math.max(...vals.map(Math.abs)) : 0
+  }).filter(v => v > 0)
+  if (maxes.length < 2) return false
+  return Math.max(...maxes) / Math.min(...maxes) > 10
 }
 function exportCSV(artifact) {
   downloadFile(`${artifact.title}.csv`,csvText(artifact),'text/csv;charset=utf-8')
@@ -67,7 +90,8 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
   const values = rows.flatMap(row => yKeys.map(key => row[key])).filter(v => typeof v === 'number')
   if (!values.length) return <div className="chart-empty">暂无数值</div>
   const isLineOrScatter = ['scatter', 'line'].includes(artifact.type)
-  const yAxis = axisRange(isLineOrScatter ? Math.min(...values) : Math.min(0, ...values), isLineOrScatter ? Math.max(...values) : Math.max(0, ...values))
+  const integerBarAxis = artifact.type === 'bar' && !range && shouldUseIntegerTicks(values, yKeys.map(column))
+  const yAxis = axisRange(isLineOrScatter ? Math.min(...values) : Math.min(0, ...values), isLineOrScatter ? Math.max(...values) : Math.max(0, ...values), { integerOnly: integerBarAxis })
   const low = yAxis.min, high = yAxis.max
   const tooltip = (row, anchor) => {
     const identity=row[studentKey]?studentKey:row.name?'name':row.mentor_name?'mentor_name':null
@@ -89,6 +113,69 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
   }
   const common = { onPointerLeave:event=>{if(event.pointerType!=='touch')setActive(null)},onPointerDown:event=>{if(!event.target.closest('[data-point-index]'))setActive(null)} }
   const numericBars = artifact.type === 'bar' && rows.every(row => typeof row[artifact.x] === 'number')
+  const splitMultiScale = artifact.type === 'bar' && !range && hasMixedScaleSeries(rows, yKeys)
+  if (splitMultiScale) {
+    const w = Math.max(280, width), left = Math.min(156, Math.max(88, Math.round(w * .21))), right = 78
+    const headerH = 26, band = 36, axisFooterH = 30, panelGap = 16
+    const panelH = headerH + rows.length * band + axisFooterH
+    const h = yKeys.length * panelH + (yKeys.length - 1) * panelGap + 8
+    const panels = yKeys.map((key, j) => {
+      const sVals = rows.map(r => r[key]).filter(v => typeof v === 'number' && Number.isFinite(v))
+      const sInt = shouldUseIntegerTicks(sVals, [column(key)])
+      const sAxis = sVals.length
+        ? axisRange(Math.min(0, ...sVals), Math.max(0, ...sVals), { integerOnly: sInt })
+        : axisRange(0, 5, { integerOnly: true })
+      const yOffset = 4 + j * (panelH + panelGap)
+      const sScale = n => left + (n - sAxis.min) / (sAxis.max - sAxis.min || 1) * (w - left - right)
+      return { key, j, sAxis, yOffset, sScale }
+    })
+    return <div className="chart-plot" ref={plot} {...common}>
+      <svg ref={svgRef} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={artifact.title}>
+        <title>{artifact.title}</title>
+        <defs>
+          {yKeys.map((_, j) => <linearGradient key={j} id={`hbar-${gid}-${j}`} x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor={palette[j % palette.length]}/><stop offset="100%" stopColor={paletteLight[j % paletteLight.length]}/></linearGradient>)}
+        </defs>
+        {panels.map(({ key, j, sAxis, yOffset, sScale }) => {
+          const plotTop = yOffset + headerH
+          const plotBottom = plotTop + rows.length * band
+          const showTrack = sAxis.min === 0
+          return <g key={key}>
+            {j > 0 && <line x1="2" x2={w - 2} y1={yOffset - panelGap / 2} y2={yOffset - panelGap / 2} style={{ stroke: 'var(--line, #e2e8f0)' }} strokeWidth="1"/>}
+            <rect x={left} y={yOffset + 5} width="9" height="9" rx="2.5" fill={palette[j % palette.length]}/>
+            <text className="chart-series-title" x={left + 15} y={yOffset + 13.5}>{label(key)}</text>
+            {sAxis.ticks.map(n => <g key={n}>
+              <line className="chart-grid-line" x1={sScale(n)} y1={plotTop - 2} x2={sScale(n)} y2={plotBottom + 2}/>
+              <text className="chart-axis" textAnchor="middle" x={sScale(n)} y={plotBottom + 19}>{display(n)}</text>
+            </g>)}
+            {rows.map((row, i) => {
+              const value = row[key]
+              const rowTop = plotTop + i * band
+              const barY = rowTop + (band - 16) / 2
+              const labelText = format(row, artifact.x)
+              const maxChars = Math.floor((left - 18) / 12)
+              const shortLabel = labelText.length > maxChars ? `${labelText.slice(0, Math.max(1, maxChars - 1))}…` : labelText
+              const interaction = j === 0
+                ? pointInteraction(row, i)
+                : {
+                    onPointerEnter: event => { if (event.pointerType !== 'touch') setActive(i) },
+                    onPointerUp: event => { if (event.pointerType === 'touch') setActive(i) },
+                    onPointerCancel: () => setActive(null),
+                  }
+              return <g key={i} {...interaction}>
+                <rect data-hover-bg="1" x="2" y={rowTop + 2} width={w - 4} height={band - 4} rx="7" fill={active === i ? undefined : 'transparent'} style={active === i ? { fill: 'var(--chart-hover, #edf4ff)' } : undefined}/>
+                <text className="chart-category" x={left - 13} y={rowTop + band / 2} dominantBaseline="middle" textAnchor="end">{shortLabel}</text>
+                {showTrack && <rect x={sScale(0)} y={barY} width={Math.max(1, w - left - right)} height={16} rx="5" style={{ fill: 'var(--chart-track, #f1f5f9)' }}/>}
+                {value != null && value !== 0 && <rect x={Math.min(sScale(0), sScale(value))} y={barY} width={Math.max(3, Math.abs(sScale(value) - sScale(0)))} height={16} rx="5" fill={`url(#hbar-${gid}-${j})`} opacity={active == null || active === i ? 0.96 : 0.35}/>}
+                <text className="chart-value" textAnchor={value < 0 ? 'end' : 'start'} x={(value == null ? sScale(0) : sScale(value)) + (value < 0 ? -8 : 8)} y={barY + 12}>{display(value, column(key))}</text>
+              </g>
+            })}
+          </g>
+        })}
+      </svg>
+      {active != null && rows[active] && tooltip(rows[active], { xPct: 0.3, y: 4 + headerH + active * band + band / 2, h })}
+      {artifact.rows.length > rows.length && <p className="chart-truncation">前 {rows.length} 行 · 共 {artifact.rows.length} 行</p>}
+    </div>
+  }
   if (artifact.type === 'bar' && !numericBars) {
     const w = Math.max(280,width), left = Math.min(156,Math.max(88,Math.round(w*.21))), right = range?114:78, top = 12, band = range?46:Math.max(46, yKeys.length * 20 + 16), h = rows.length * band + top + 38
     const scale = n => left + (n - low) / (high - low || 1) * (w - left - right)
@@ -105,7 +192,7 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
           <text className="chart-category" x={left - 13} y={top + i * band + band / 2} dominantBaseline="middle" textAnchor="end">{format(row, artifact.x).length>Math.floor((left-18)/12)?`${format(row,artifact.x).slice(0,Math.floor((left-18)/12)-1)}…`:format(row,artifact.x)}</text>
           {range?(()=>{const lowVal=row[range.low]??row[range.high],highVal=row[range.high]??row[range.low],y=top+i*band+band/2,color=colors?colors.color(row[artifact.color_by]):palette[0];return lowVal==null?null:<g opacity={active==null||active===i?1:.35}><line x1={left} x2={w-right} y1={y} y2={y} style={{ stroke: 'var(--chart-track, #eef2f7)' }} strokeWidth="4" strokeLinecap="round"/><line x1={scale(lowVal)} x2={scale(highVal)} y1={y} y2={y} stroke={color} strokeWidth="5" strokeLinecap="round"/><circle cx={scale(lowVal)} cy={y} r="4.5" fill={color} style={{ stroke: 'var(--surface, #ffffff)' }} strokeWidth="1.5"/>{lowVal!==highVal&&<circle cx={scale(highVal)} cy={y} r="4.5" fill={color} style={{ stroke: 'var(--surface, #ffffff)' }} strokeWidth="1.5"/>}<text className="chart-value" x={scale(highVal)+11} y={y+4}>{amount(row)}</text></g>})():yKeys.map((key, j) => { const value = row[key], y = top + i * band + (band-yKeys.length*20)/2 + j * 20 + 2; return <g key={key}>
             {showTrack && <rect x={scale(0)} y={y} width={Math.max(1, w - left - right)} height={15} rx="5" style={{ fill: 'var(--chart-track, #f1f5f9)' }}/>}
-            {value != null && <rect x={Math.min(scale(0), scale(value))} y={y} width={Math.max(2, Math.abs(scale(value) - scale(0)))} height={15} rx="5" fill={`url(#hbar-${gid}-${j})`} opacity={active == null || active === i ? 0.96 : 0.35}/>}
+            {value != null && value !== 0 && <rect x={Math.min(scale(0), scale(value))} y={y} width={Math.max(2, Math.abs(scale(value) - scale(0)))} height={15} rx="5" fill={`url(#hbar-${gid}-${j})`} opacity={active == null || active === i ? 0.96 : 0.35}/>}
             <text className="chart-value" textAnchor={value<0?'end':'start'} x={(value == null ? scale(0) : scale(value)) + (value<0?-8:8)} y={y + 11.5}>{display(value)}</text>
           </g> })}
         </g>)}
@@ -114,7 +201,14 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
       {artifact.rows.length > rows.length && <p className="chart-truncation">前 {rows.length} 行 · 共 {artifact.rows.length} 行</p>}
     </div>
   }
-  const w = Math.max(280,width), h = expanded?(width<500?360:500):width<500?320:350, m = { l: 57, r: 24, t: 25, b: 58 }, innerW = w - m.l - m.r, innerH = h - m.t - m.b
+  return <CartesianChart artifact={artifact} rows={rows} yKeys={yKeys} yAxis={yAxis} colors={colors} width={width} expanded={expanded} gid={gid} svgRef={svgRef} active={active} setActive={setActive} plot={plot} common={common} pointInteraction={pointInteraction} tooltip={tooltip} label={label} format={format} numericBars={numericBars} />
+}
+
+function CartesianChart({ artifact, rows, yKeys, yAxis, colors, width, expanded, gid, svgRef, active, plot, common, pointInteraction, tooltip, label, format, numericBars }) {
+  const low = yAxis.min, high = yAxis.max
+  const maxYTickChars = Math.max(2, ...yAxis.ticks.map(n => display(n).length))
+  const leftMargin = Math.max(66, Math.round(36 + maxYTickChars * 7.5))
+  const w = Math.max(280,width), h = expanded?(width<500?360:500):width<500?320:350, m = { l: leftMargin, r: 24, t: 25, b: 58 }, innerW = w - m.l - m.r, innerH = h - m.t - m.b
   const numericX = rows.every(row => row[artifact.x] == null || typeof row[artifact.x] === 'number')
   const xs = rows.map(row => row[artifact.x]).filter(v => typeof v === 'number')
   const distinctX = [...new Set(xs)].sort((a, b) => a - b)
@@ -189,14 +283,14 @@ export function Chart({ artifact, svgRef, colors, expanded=false }) {
           if (row[key] == null || row[artifact.x] == null) return null
           const interaction = pointInteraction(row,i)
           const [cx, cy] = scatterPositions?.[i] || [px(row, i), py(row[key])]
-          return numericBars ? <g key={i}><rect {...interaction} x={px(row, i) - barWidth * yKeys.length / 2 + series * barWidth} y={Math.min(py(0), py(row[key]))} width={Math.max(2, barWidth - 2)} height={Math.max(2, Math.abs(py(row[key]) - py(0)))} rx="5" fill={`url(#vbar-${gid}-${series})`} opacity={active == null || active === i ? 0.94 : 0.35}/>{showValueLabel(row,i,series,key)&&<text className="chart-value" textAnchor="middle" x={px(row, i) - barWidth * yKeys.length / 2 + (series + 0.5) * barWidth} y={py(row[key]) - 7}>{format(row, key)}</text>}</g> : <circle {...interaction} key={i} cx={cx} cy={cy} r={active === i ? 6.5 : artifact.type === 'scatter' ? 5 : 3.8} fill={colors?colors.color(row[artifact.color_by]):palette[series % palette.length]} style={{ stroke: 'var(--surface, #ffffff)' }} strokeWidth={active===i?2.2:1.5} opacity={active == null || active === i ? 0.92 : 0.28}/>
+          return numericBars ? <g key={i}>{row[key] !== 0 && <rect {...interaction} x={px(row, i) - barWidth * yKeys.length / 2 + series * barWidth} y={Math.min(py(0), py(row[key]))} width={Math.max(2, barWidth - 2)} height={Math.max(2, Math.abs(py(row[key]) - py(0)))} rx="5" fill={`url(#vbar-${gid}-${series})`} opacity={active == null || active === i ? 0.94 : 0.35}/>}{showValueLabel(row,i,series,key)&&<text className="chart-value" textAnchor="middle" x={px(row, i) - barWidth * yKeys.length / 2 + (series + 0.5) * barWidth} y={py(row[key]) - 7}>{format(row, key)}</text>}</g> : <circle {...interaction} key={i} cx={cx} cy={cy} r={active === i ? 6.5 : artifact.type === 'scatter' ? 5 : 3.8} fill={colors?colors.color(row[artifact.color_by]):palette[series % palette.length]} style={{ stroke: 'var(--surface, #ffffff)' }} strokeWidth={active===i?2.2:1.5} opacity={active == null || active === i ? 0.92 : 0.28}/>
         })}
       </g>
     })}
   </svg>{active != null && activeRow && tooltip(activeRow, activeCoord ? { xPct: (activeCoord[0] - m.l) / (innerW || 1), y: activeCoord[1], h } : null)}{artifact.rows.length > rows.length && <p className="chart-truncation">前 {rows.length} 行 · 共 {artifact.rows.length} 行</p>}</div>
 }
 
-export default memo(function Artifact({ artifact: original, chatId, messageId, filtered = false, onSources }) {
+export default memo(function Artifact({ artifact: original, chatId, messageId, filtered = false, hideMultiExport = false, onSources }) {
   const toast = useToast()
   const isStreaming = Boolean(original?.streaming)
   const expectedRows = Number.isFinite(original?.expected_rows) ? original.expected_rows : original?.rows?.length
@@ -264,7 +358,7 @@ export default memo(function Artifact({ artifact: original, chatId, messageId, f
     const sourceText = artifact.sources.map(s => s.year ? `${sourceName(s)} · ${s.year}` : sourceName(s)).join(' / ')
     text(`${shown < artifact.rows.length ? `显示 ${shown}/${artifact.rows.length} 条记录 · ` : ''}${sourceText ? `来源：${sourceText}　|　` : ''}${APP_NAME}`, 18, y + height + 17, 10)
     const style = document.createElementNS(ns, 'style')
-    style.textContent = `text{font-family:${svgFont}}.chart-axis{font-size:11px;fill:#4b5869}.chart-grid-line{stroke:#e2e8f0;stroke-dasharray:3 4}.chart-value{font-size:12px;font-weight:600;fill:#0f172a}.chart-category{font-size:13px;fill:#334155}`
+    style.textContent = `text{font-family:${svgFont}}.chart-axis{font-size:11px;fill:#4b5869}.chart-series-title{font-size:12px;font-weight:600;fill:#0f172a}.chart-grid-line{stroke:#e2e8f0;stroke-dasharray:3 4}.chart-value{font-size:12px;font-weight:600;fill:#0f172a}.chart-category{font-size:13px;fill:#334155}`
     root.prepend(style)
     clone.querySelectorAll('[stop-color^="var("]').forEach(node => { const sc = node.getAttribute('stop-color'); node.setAttribute('stop-color', sc.includes('light') ? '#3b76c4' : '#1d4b8f') })
     clone.querySelectorAll('[stroke^="var("]').forEach(node => node.setAttribute('stroke', '#1d4b8f'))
@@ -272,13 +366,30 @@ export default memo(function Artifact({ artifact: original, chatId, messageId, f
     downloadFile(`${artifact.title}.svg`, root.outerHTML, 'image/svg+xml;charset=utf-8')
     if (!isElectronDesktop()) toast.success(`已导出 ${artifact.title}.svg`)
   }
+  const [copiedTable, setCopiedTable] = useState(false)
+  async function copyTableData() {
+    const headers = table.columns.map(c => c.label || c.key)
+    const lines = [
+      headers.join('\t'),
+      ...table.rows.map(row => table.columns.map(c => String(display(row[c.key], c) ?? '').replace(/[\t\r\n]+/g, ' ').trim()).join('\t')),
+    ]
+    const ok = await copyTextToClipboard(lines.join('\n'))
+    if (ok) {
+      setCopiedTable(true)
+      toast.success('已复制表格内容（可直接粘贴到 Excel）')
+      setTimeout(() => setCopiedTable(false), 1800)
+    } else {
+      toast.error('复制失败，请使用右侧导出按钮')
+    }
+  }
   const canResolveArtifactById = Boolean(chatId && messageId && artifact.id && !filtered)
   return <section className={`artifact${isStreaming ? ' is-streaming-artifact' : ''}`} data-testid="artifact">
     <div className="artifact-header"><div className="artifact-title"><span className="artifact-icon">{artifact.type === 'table' ? <Table2 size={16}/> : <ChartNoAxesCombined size={16}/>}</span><h3>{mentorRanking(artifact)?resultTitle(artifact):artifact.title}{mentorRanking(artifact)&&<small className="artifact-count">{isStreaming && expectedRows > artifact.rows.length ? `${artifact.rows.length} / ${expectedRows} 位` : `${artifact.rows.length} 位`}</small>}</h3></div><div className="artifact-actions">
       {artifact.type !== 'table' && <div className="view-switch" role="group" aria-label="结果视图"><button className={!dataView ? 'selected' : ''} aria-pressed={!dataView} onClick={() => setDataView(false)}>{artifact.type==='metric'?'指标':'图表'}</button><button className={dataView ? 'selected' : ''} aria-pressed={dataView} onClick={() => setDataView(true)}>数据</button></div>}
       <button className="icon-button" aria-label={`${artifact.type==='table'?'展开表格':'放大图表'} ${artifact.title}`} title={artifact.type==='table'?'展开表格':'放大图表'} disabled={isStreaming} onClick={() => setExpanded(dataView?'data':'chart')}><Maximize2 size={14}/></button>
-      <ExportMenu variant="icon" ariaLabel={`多格式导出 ${artifact.title}`} title="导出 Excel / PDF / Word / MD / TXT" disabled={isStreaming} getPayload={format => (canResolveArtifactById ? { kind: 'artifact', format, chatId, messageId, artifactId: artifact.id, title: artifact.title } : { kind: 'artifact', format, artifacts: [table], title: artifact.title })} onSuccess={({ filename }) => toast.success(`已导出 ${filename}`)} onError={err => toast.error(err.message)} />
-      <button className="icon-button" aria-label={`下载 ${artifact.title} CSV`} title="下载 CSV 数据" disabled={isStreaming} onClick={() => { exportCSV(table); if (!isElectronDesktop()) toast.success(`已导出 ${table.title}.csv`) }}><Download size={15}/></button>
+      <button className={`icon-button${copiedTable ? ' is-copied' : ''}`} aria-label={`复制 ${artifact.title} 表格数据`} title="复制表格（可直接粘贴到 Excel）" disabled={isStreaming} onClick={copyTableData}>{copiedTable ? <Check size={14}/> : <Copy size={14}/>}</button>
+      {!hideMultiExport && <ExportMenu variant="icon" ariaLabel={`多格式导出 ${artifact.title}`} title="导出 Excel / PDF / Word / MD / TXT" disabled={isStreaming} getPayload={format => (canResolveArtifactById ? { kind: 'artifact', format, chatId, messageId, artifactId: artifact.id, title: artifact.title } : { kind: 'artifact', format, artifacts: [table], title: artifact.title })} onSuccess={({ filename }) => toast.success(`已导出 ${filename}`)} onError={err => toast.error(err.message)} />}
+      <button className="icon-button" aria-label={`下载 ${artifact.title} CSV`} title="下载 CSV 表格" disabled={isStreaming} onClick={() => { exportCSV(table); if (!isElectronDesktop()) toast.success(`已导出 ${table.title}.csv`) }}><FileSpreadsheet size={14}/></button>
     </div></div>
     {artifact.description && <p className="artifact-description">{artifact.description}</p>}
     {!dataView&&legend}
@@ -287,7 +398,7 @@ export default memo(function Artifact({ artifact: original, chatId, messageId, f
     {expanded && <Dialog title={artifact.title} className={`expanded-table-modal${artifact.type==='table'?'':' expanded-chart-modal'}`} onClose={() => setExpanded(null)}>
       {artifact.description && <p className="modal-intro">{artifact.description}</p>}
       {artifact.type!=='table'&&<div className="expanded-chart-toolbar"><div className="view-switch" role="group" aria-label="放大结果视图"><button className={expanded==='chart'?'selected':''} aria-pressed={expanded==='chart'} onClick={()=>setExpanded('chart')}>{artifact.type==='metric'?'指标':'图表'}</button><button className={expanded==='data'?'selected':''} aria-pressed={expanded==='data'} onClick={()=>setExpanded('data')}>数据</button></div><div className="artifact-actions"><button className="text-button" onClick={()=>{exportCSV(table);if(!isElectronDesktop())toast.success(`已导出 ${table.title}.csv`)}}><Download size={14}/>CSV</button>{expanded==='chart'&&['bar','line','scatter'].includes(artifact.type)&&<button className="text-button" onClick={()=>exportSVG(expandedSvg.current)}><Download size={14}/>SVG</button>}</div></div>}
-      <div className={artifact.type==='table'?undefined:'expanded-chart-body'}>{artifact.type==='table'||expanded==='data'?<DataTable rows={table.rows} columns={table.columns} purpose={artifact.purpose} layout="table" pageSize={25} caption={artifact.title}/>:<>{legend}<Chart artifact={artifact} svgRef={expandedSvg} colors={colors} expanded/></>}</div>
+      <div className={artifact.type==='table'?undefined:'expanded-chart-body'}>{artifact.type==='table'||expanded==='data'?<DataTable rows={table.rows} columns={table.columns} purpose={artifact.purpose} layout="table" pageSize={25} caption={artifact.title} expanded/>:<>{legend}<Chart artifact={artifact} svgRef={expandedSvg} colors={colors} expanded/></>}</div>
       {artifact.type!=='table'&&<div className="expanded-chart-footer"><span>{artifact.rows.length} 条数据</span><SourceLinks sources={artifact.sources} onSources={onSources}/></div>}
     </Dialog>}
   </section>

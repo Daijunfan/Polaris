@@ -90,10 +90,12 @@
   .funnel, .dossier-role-pill, .dossier-roster-pill, .dossier-dir-tag,
   .dossier-link-pill, .dossier-copy-email, .dossier-save-btn, .qs-chip,
   .qs-save-btn, .qs-open-btn, .qs-skeleton-item, .qs-reset-btn,
-  .workspace-search, .mentor-tile, .workspace-chart, .workspace-export-data
+  .workspace-search, .mentor-tile, .workspace-chart, .workspace-export-data,
+  .starter-prompt-chip, .reasoning-button, .data-button, .topbar-right > .export-chat
 ),
 [data-theme="dark"] .history-item.active,
 [data-theme="dark"] .core-nav-btn.active,
+[data-theme="dark"] .topbar-right > .export-chat,
 [data-theme="dark"] .recommendation-tabs > button[aria-selected="true"],
 [data-theme="dark"] .recommendation-controls select,
 [data-theme="dark"] .recommendation-controls > button,
@@ -290,13 +292,80 @@
 /* Semantic tones: Error / Good / Gold */
 [data-theme="dark"] .notice.tone-error,
 [data-theme="dark"] .app-error,
-[data-theme="dark"] .message-error,
+[data-theme="dark"] .message-error:not(.canceled),
 [data-theme="dark"] .form-error,
 [data-theme="dark"] .workspace-error,
 [data-theme="dark"] .dossier-supervisor,
 [data-theme="dark"] .work-step.error .work-step-icon,
 [data-theme="dark"] .work-step.canceled .work-step-icon,
 [data-theme="dark"] .qs-reset-btn:hover {
+  background: var(--bad-soft);
+  border-color: var(--bad-line);
+  color: var(--bad);
+}
+[data-theme="dark"] .message-error.canceled {
+  background: var(--surface-tint);
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+[data-theme="dark"] .dossier-supervisor .text-button {
+  background: rgba(17, 26, 46, 0.55);
+  border-color: var(--bad-line);
+  color: var(--bad);
+}
+[data-theme="dark"] .dossier-my-notes {
+  background: var(--surface-tint);
+  border-color: var(--accent-border);
+}
+[data-theme="dark"] .dossier-status-select select,
+[data-theme="dark"] .dossier-my-notes textarea {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+[data-theme="dark"] .data-table-scroll-wrap::after,
+[data-theme="dark"] .comparison-scroll-wrap::after {
+  background: linear-gradient(90deg, rgba(17, 26, 46, 0), rgba(17, 26, 46, 0.95) 82%);
+}
+[data-theme="dark"] .profile-scroll-wrap::after {
+  background: linear-gradient(180deg, rgba(17, 26, 46, 0), var(--surface) 92%);
+}
+[data-theme="dark"] .profile-actions {
+  box-shadow: 0 -4px 14px rgba(2, 6, 23, 0.35);
+}
+[data-theme="dark"] .modal-panel:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-border), var(--shadow-lg);
+}
+[data-theme="dark"] .duel-empty-note {
+  background: var(--surface-tint);
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+[data-theme="dark"] .starter-prompt-chip:hover,
+[data-theme="dark"] .reasoning-button:hover,
+[data-theme="dark"] .data-button:hover,
+[data-theme="dark"] .topbar-right > .export-chat:hover,
+[data-theme="dark"] .workspace-duel-trigger {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+[data-theme="dark"] .workspace-duel-trigger:hover {
+  background: var(--accent-soft-hover);
+}
+[data-theme="dark"] .tile-duel-btn {
+  background: var(--surface-tint);
+  border-color: var(--line-strong);
+  color: var(--muted);
+}
+[data-theme="dark"] .tile-duel-btn.is-on {
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
+  color: #ffffff;
+}
+[data-theme="dark"] .trash-clear-btn:hover:not(:disabled),
+[data-theme="dark"] .trash-clear-btn.is-confirm,
+[data-theme="dark"] .trash-delete-btn:hover:not(:disabled) {
   background: var(--bad-soft);
   border-color: var(--bad-line);
   color: var(--bad);
@@ -446,3 +515,20 @@
 @media (max-width: 760px) {
   [data-theme="dark"] .qs-item { background: var(--surface); border-color: var(--line); }
 }
+[data-theme="dark"] .steer-button { background: rgba(59, 130, 246, .16); border-color: rgba(96, 165, 250, .4); color: #93c5fd; }
+[data-theme="dark"] .steer-button:hover { background: rgba(59, 130, 246, .28); border-color: #60a5fa; color: #dbeafe; }
+[data-theme="dark"] .message-steer-pill { background: rgba(59, 130, 246, .13); border-color: rgba(96, 165, 250, .35); color: #93c5fd; }
+[data-theme="dark"] .message-steer-pill span { color: var(--ink); }
+[data-theme="dark"] .composer-busy-btns .stop-button:not(:disabled) { background: var(--soft); border-color: var(--line-strong); color: var(--text); box-shadow: none; }
+[data-theme="dark"] .composer-busy-btns .stop-button:not(:disabled):hover { background: rgba(239, 68, 68, .18); border-color: rgba(239, 68, 68, .45); color: #fca5a5; }
+[data-theme="dark"] .composer-queue { background: #131f38; border-color: var(--line-strong); box-shadow: 0 4px 16px rgba(0, 0, 0, .28); }
+[data-theme="dark"] .composer-queue-head { background: #182744; border-bottom-color: var(--line); }
+[data-theme="dark"] .composer-queue-item:hover { background: rgba(96, 165, 250, .1); }
+[data-theme="dark"] .composer-queue-btn:hover { background: rgba(148, 163, 184, .16); color: var(--ink); }
+[data-theme="dark"] .composer-queue-btn.is-send { background: #1d2f52; border-color: #2f4a7a; color: #93c5fd; }
+[data-theme="dark"] .composer-queue-btn.is-send:hover { background: var(--accent-btn); border-color: var(--accent-btn); color: #fff; }
+[data-theme="dark"] .composer-queue-btn.is-remove:hover,
+[data-theme="dark"] .composer-queue-clear:hover { background: rgba(239, 68, 68, .18); color: #fca5a5; }
+[data-theme="dark"] .user-edit-box { background: var(--surface); border-color: var(--accent-border); box-shadow: 0 6px 22px rgba(0, 0, 0, .35); }
+[data-theme="dark"] .history-pin-icon,
+[data-theme="dark"] .history-actions button.is-pinned { color: #60a5fa; }

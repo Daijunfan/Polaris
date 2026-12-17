@@ -114,6 +114,7 @@ function chatIndexEntry(chat) {
   return {
     id: chat.id,
     title: chat.title,
+    ...(chat.pinned ? { pinned: true } : {}),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
     ...(chat.deletedAt ? { deletedAt: chat.deletedAt } : {}),
@@ -638,6 +639,7 @@ export function createStore(dir = defaultDataDir(), options = {}) {
   const publicChat = chat => ({
     id: chat.id,
     title: chat.title,
+    pinned: Boolean(chat.pinned),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
     messages: publicMessages(chat.messages),
@@ -692,10 +694,14 @@ export function createStore(dir = defaultDataDir(), options = {}) {
             return false
           }
         })
-        .toSorted((a, b) => (deleted ? b.deletedAt : b.updatedAt).localeCompare(deleted ? a.deletedAt : a.updatedAt))
+        .toSorted((a, b) => {
+          if (!deleted && Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+          return (deleted ? b.deletedAt : b.updatedAt).localeCompare(deleted ? a.deletedAt : a.updatedAt)
+        })
         .map(c => ({
           id: c.id,
           title: c.title,
+          pinned: Boolean(c.pinned),
           updatedAt: c.updatedAt,
           deletedAt: c.deletedAt,
           messageCount: c.messageCount ?? 0,
@@ -809,6 +815,41 @@ export function createStore(dir = defaultDataDir(), options = {}) {
         lastPersistError = error
         throw error
       }
+    },
+    purge(id) {
+      if (!id || !/^[\w-]+$/.test(id)) return false
+      const meta = indexMap.get(id)
+      if (!meta || !meta.deletedAt) return false
+      try { fs.rmSync(path.join(chatsDir, `${id}.json`), { force: true }) } catch {}
+      indexMap.delete(id)
+      persistedIndexMap.delete(id)
+      loadedChats.delete(id)
+      dirtyChatIds.delete(id)
+      pendingSearchUpdates.set(id, null)
+      if (searchCache !== null) searchCache.delete(id)
+      indexDirty = true
+      searchDirty = true
+      persistIndexNow()
+      scheduleFlush()
+      return true
+    },
+    emptyTrash() {
+      const trashedIds = [...indexMap.values()].filter(c => Boolean(c.deletedAt)).map(c => c.id)
+      if (!trashedIds.length) return 0
+      for (const id of trashedIds) {
+        try { fs.rmSync(path.join(chatsDir, `${id}.json`), { force: true }) } catch {}
+        indexMap.delete(id)
+        persistedIndexMap.delete(id)
+        loadedChats.delete(id)
+        dirtyChatIds.delete(id)
+        pendingSearchUpdates.set(id, null)
+        if (searchCache !== null) searchCache.delete(id)
+      }
+      indexDirty = true
+      searchDirty = true
+      persistIndexNow()
+      scheduleFlush()
+      return trashedIds.length
     },
     recordUsage(chat, usage, model, durationMs, purpose, meta = {}) {
       addUsage(chat.usage, usage)

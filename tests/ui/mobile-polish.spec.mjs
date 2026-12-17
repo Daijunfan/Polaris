@@ -43,7 +43,7 @@ test('390px 触屏移动端满足无缩放输入、触控优化、零横向溢�
   // Light mode pass
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: '选导师，先看清' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '北极星' })).toBeVisible()
   await expectNoOverflow(page, 'mobile-welcome-light')
   await auditA11y(page, 'mobile-welcome-light')
 

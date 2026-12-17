@@ -33,7 +33,7 @@ test('多标签导师在画像栏、速查、候选卡片与导师档案完整�
 
   // 画像栏：超过 8 个标签项仍全部展示在输入框上方，不折叠成 +N。
   await page.goto('/')
-  await expect(page.getByRole('heading',{name:'选导师，先看清'})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'北极星'})).toBeVisible()
   await expect(page.getByRole('textbox',{name:'向北极星提问'})).toBeVisible()
   const pillChips=page.locator('.profile-pill-chips')
   await expect(pillChips).toBeVisible()
