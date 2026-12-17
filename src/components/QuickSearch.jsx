@@ -47,13 +47,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
         totals.set(clean,(totals.get(clean)||0)+1)
       }
     }
-    return [...totals.keys()].sort((a,b)=>{
-      const pa=PRIORITY_COLLEGES.indexOf(a),pb=PRIORITY_COLLEGES.indexOf(b)
-      if(pa>=0&&pb>=0)return pa-pb
-      if(pa>=0)return -1
-      if(pb>=0)return 1
-      return (totals.get(b)||0)-(totals.get(a)||0)||a.localeCompare(b,'zh-CN')
-    })
+    return PRIORITY_COLLEGES.filter(c=>totals.has(c))
   },[allMentors])
 
   const toggleFilter=id=>setSelectedFilters(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id])

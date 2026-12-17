@@ -1,12 +1,16 @@
+export const CORE_CS_COLLEGES = [
+  '网络空间安全学院',
+  '计算机学院',
+  '人工智能学院',
+  '软件学院',
+]
+
 export const QUICK_COLLEGES = [
   { value: '', label: '全部学院', short: '全部学院' },
   { value: '网络空间安全学院', label: '网络空间安全学院', short: '网安学院' },
   { value: '计算机学院', label: '计算机学院', short: '计算机学院' },
   { value: '人工智能学院', label: '人工智能学院', short: '人工智能学院' },
   { value: '软件学院', label: '软件学院', short: '软件学院' },
-  { value: '信息与通信工程学院', label: '信息与通信工程学院', short: '信通学院' },
-  { value: '电子工程学院', label: '电子工程学院', short: '电子学院' },
-  { value: '经济管理学院', label: '经济管理学院', short: '经管学院' },
 ]
 
 export function compactCount(value) {

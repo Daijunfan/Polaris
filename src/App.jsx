@@ -1181,7 +1181,7 @@ export default function App() {
   const savedCount = workspace.state?.items?.length || 0
   const compareCount = workspace.state?.comparison?.length || 0
   const mentorTotalCount = useMemo(() => Object.keys(polaris.insights || {}).length || data?.metadata?.counts?.web_profiles || data?.metadata?.counts?.mentors || 0, [polaris.insights, data])
-  const profileColleges = useMemo(() => data?.metadata?.profile_colleges || data?.metadata?.colleges || [], [data])
+  const profileColleges = useMemo(() => data?.metadata?.colleges || [], [data])
   const openMentors = useCallback(() => { loadQuickSearch().catch(() => {}); polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('mentors') }, [closeSidebar, polaris, navigate])
   const openLibrary = useCallback(() => { loadWorkbench().catch(() => {}); polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('library') }, [closeSidebar, polaris, navigate])
   const openSourcesModal = useCallback(() => { closeSidebar(); sources() }, [closeSidebar, sources])

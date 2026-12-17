@@ -27,18 +27,21 @@ test('全校14院官网导师发现与官网学术档案完整展示且通过无
 
   const college=page.getByLabel('按学院筛选候选',{exact:true})
   await expect(college).toBeVisible()
-  expect(await college.locator('option').count()).toBeGreaterThanOrEqual(14)
+  expect(await college.locator('option').count()).toBe(5)
 
-  const filtered=page.waitForResponse(response=>response.url().includes('/api/workbench/directory')&&decodeURIComponent(response.url()).includes('college=信息与通信工程学院'))
-  await college.selectOption({label:'信息与通信工程学院'})
+  const filtered=page.waitForResponse(response=>response.url().includes('/api/workbench/directory')&&decodeURIComponent(response.url()).includes('college=人工智能学院'))
+  await college.selectOption({label:'人工智能学院'})
   await filtered
 
-  const firstCard=page.locator('.mentor-tile').first()
-  await expect(firstCard).toBeVisible()
-  await expect(firstCard).toContainText('信息与通信工程学院')
-  await expect(firstCard.locator('.mentor-degree, .mentor-directions').first()).toBeVisible()
+  const filteredOfficial=page.waitForResponse(response=>response.url().includes('/api/workbench/directory')&&decodeURIComponent(response.url()).includes('q=伯晓晨'))
+  await page.getByLabel('查找要添加的导师',{exact:true}).fill('伯晓晨')
+  await filteredOfficial
+  const targetCard=page.locator('.mentor-tile').first()
+  await expect(targetCard).toBeVisible()
+  await expect(targetCard).toContainText('人工智能学院')
+  await expect(targetCard.locator('.mentor-degree, .mentor-directions').first()).toBeVisible()
 
-  await firstCard.locator('.mentor-tile-name').click()
+  await targetCard.locator('.mentor-tile-name').click()
   await expect(page.locator('.workspace-detail')).toBeVisible()
   await page.getByRole('button',{name:'导师档案',exact:true}).click()
 
@@ -50,7 +53,7 @@ test('全校14院官网导师发现与官网学术档案完整展示且通过无
   await audit(page)
 })
 
-test('跨学院同名导师候选与14院画像多选不截断',async({page,request})=>{
+test('跨学院同名导师候选与四院画像多选不截断',async({page,request})=>{
   const directory=await (await request.get('/api/workbench/directory?q='+encodeURIComponent('刘勇'))).json()
   expect(directory.rows.length).toBeGreaterThanOrEqual(2)
   expect(new Set(directory.rows.map(row=>row.college)).size).toBeGreaterThanOrEqual(2)
@@ -62,14 +65,14 @@ test('跨学院同名导师候选与14院画像多选不截断',async({page,requ
   const profile=page.getByRole('dialog',{name:'我的择导画像'})
   const collegeChoices=profile.getByRole('group',{name:'关注学院'}).getByRole('button')
   const collegeCount=await collegeChoices.count()
-  expect(collegeCount).toBeGreaterThanOrEqual(14)
+  expect(collegeCount).toBe(4)
   for(let index=0;index<collegeCount;index++)await collegeChoices.nth(index).click()
   expect(await collegeChoices.evaluateAll(buttons=>buttons.every(button=>button.getAttribute('aria-pressed')==='true'))).toBe(true)
   await profile.getByRole('button',{name:'保存画像'}).click()
   await expect(profile).toHaveCount(0)
   const saved=await (await request.get('/api/profile')).json()
-  expect(saved.profile.colleges).toHaveLength(collegeCount)
-  expect(saved.profile.colleges).toContain('信息与通信工程学院')
+  expect(saved.profile.colleges).toHaveLength(4)
+  expect(saved.profile.colleges).toContain('人工智能学院')
 
   await page.getByRole('button',{name:'候选库',exact:true}).click()
   const library=page.getByRole('region',{name:'候选库',exact:true})

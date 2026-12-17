@@ -1970,6 +1970,11 @@ button.cite:hover {
   gap: 6px;
 }
 
+.college-popover-grid .college-opt:first-child {
+  grid-column: 1 / -1;
+  text-align: center;
+}
+
 .college-opt {
   min-height: 36px;
   padding: 6px 10px;
