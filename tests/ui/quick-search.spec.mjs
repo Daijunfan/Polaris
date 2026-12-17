@@ -88,8 +88,8 @@ test('推荐追问的全部收入候选库动作直接生效，无需额外模�
 test('速查导师支持多维度多选 filter 叠加、学院多选、单项移除与一键清空且无障碍达标',async({page})=>{
   const nav=page.getByRole('navigation',{name:'核心功能'})
   await page.goto('/')
-  // 首页输入框下方的「查看导师」入口卡片同样能打开查看导师页。
-  await page.getByRole('region',{name:'导师与候选入口'}).getByRole('button',{name:/查看导师/}).click()
+  // 侧边栏「导师档案库」入口同样能打开查看导师页。
+  await page.getByRole('button',{name:/导师档案库/}).click()
   await expect(page.getByRole('region',{name:'查看导师',exact:true})).toBeVisible()
   await nav.getByRole('button',{name:'Agent 交互',exact:true}).click()
   await expect(page.getByRole('region',{name:'查看导师',exact:true})).toBeHidden()
@@ -259,4 +259,26 @@ test('导师档案采用紧凑 Bento 双栏排版：崔哲与付俊松档案左�
   await expect(rightCard).toContainText(/指导学科与招生|档案核验/)
 
   await audit(page)
+})
+
+test('查看导师列表支持顺滑自动无限滚动加载，无需手动点击显示更多按钮',async({page})=>{
+  await page.goto('/')
+  await page.getByRole('navigation',{name:'核心功能'}).getByRole('button',{name:'查看导师',exact:true}).click()
+  const quick=page.getByRole('region',{name:'查看导师',exact:true})
+  await expect(quick).toBeVisible()
+  const list=quick.locator('.quick-search-list')
+  await expect(list).toBeVisible()
+  await expect(quick.locator('.qs-more-btn')).toHaveCount(0)
+  await expect(quick.getByRole('button',{name:/显示更多/})).toHaveCount(0)
+
+  const initialCount=await list.locator('[data-qs-item]').count()
+  expect(initialCount).toBeGreaterThanOrEqual(40)
+
+  // 连续向下滚动 3 次，自动无感加载后续批次，无需点击任何按钮
+  for(let i=0;i<3;i++){
+    await list.evaluate(el=>{el.scrollTop=el.scrollHeight})
+    await page.waitForTimeout(120)
+  }
+  await expect.poll(()=>list.locator('[data-qs-item]').count(),{timeout:5000}).toBeGreaterThan(initialCount+80)
+  await expect(quick.getByRole('button',{name:/显示更多/})).toHaveCount(0)
 })

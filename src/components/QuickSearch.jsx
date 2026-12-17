@@ -1,4 +1,4 @@
-import React,{memo,useDeferredValue,useEffect,useMemo,useRef,useState} from 'react'
+import React,{memo,useCallback,useDeferredValue,useEffect,useMemo,useRef,useState} from 'react'
 import { isImeComposing } from '../utils/keyboard.js'
 import {Bookmark,Check,ChevronDown,CornerDownLeft,GraduationCap,MessageCircleQuestion,RotateCcw,Search,Sparkles,X} from 'lucide-react'
 import {Avatar,FlagChips,MatchRing,Stars} from './MentorInsight.jsx'
@@ -13,6 +13,36 @@ import {QuickSearchSkeleton} from './Skeleton.jsx'
 
 const PRIORITY_COLLEGES=['网络空间安全学院','计算机学院','人工智能学院','软件学院']
 const HOT_FILTER_IDS=['internship_ok','no_clock','no_paper','doctoral','dir_llm','dir_6g']
+const INITIAL_BATCH=48
+const LOAD_BATCH=60
+
+const QuickSearchRow=memo(function QuickSearchRow({item,idx,isActive,saved,match,matchedStudents,canSave,canAsk,busy,onHover,onOpen,onSave,onAsk}){
+  const bad=item.flags?.some(f=>f.tone==='bad')
+  const directionLine=item.directions?formatDirectionLine(String(item.directions)):''
+  return <li data-qs-item className={'qs-item'+(isActive?' active':'')} onPointerEnter={()=>onHover(idx)}>
+    <button type="button" className="qs-item-main" aria-current={isActive?'true':undefined} onClick={()=>onOpen(item,idx)}>
+      <Avatar name={item.name} size={40} tone={bad?'risk':undefined}/>
+      <div className="qs-item-body">
+        <div className="qs-item-title">
+          <strong>{item.name}</strong>
+          {item.doctoral&&<span className="badge-doctoral"><GraduationCap size={11}/>博导</span>}
+          {item.title&&<span className="qs-role">{item.title}</span>}
+          <small>{item.college}{item.group?' · '+item.group:''}</small>
+          <Stars value={item.rating}/>
+        </div>
+        {matchedStudents&&matchedStudents.length>0&&<span className="qs-student-match">2026名册学生：{matchedStudents.slice(0,4).join('、')}{matchedStudents.length>4?` 等${matchedStudents.length}人`:''}</span>}
+        <FlagChips insight={item} tones={['bad','good']}/>
+        {directionLine&&<p className="qs-directions" title={directionLine}>{directionLine}</p>}
+      </div>
+      {match&&<MatchRing match={match} size={36}/>}
+    </button>
+    <div className="qs-item-actions">
+      {canSave&&<button type="button" className={'qs-save-btn'+(saved?' is-on':'')} title={saved?'移出候选库':'收藏到候选库'} aria-label={(saved?'取消收藏 ':'收藏 ')+item.name} onClick={()=>onSave(item)}><Bookmark size={13} fill={saved?'currentColor':'none'} aria-hidden="true"/><span aria-hidden="true">{saved?'已藏':'收藏'}</span></button>}
+      {canAsk&&<button type="button" className="icon-button" disabled={busy} title={`向北极星提问 ${item.name}`} aria-label={`向北极星提问 ${item.name}`} onClick={()=>onAsk(item)}><MessageCircleQuestion size={14}/></button>}
+      <button type="button" className="qs-open-btn" onClick={()=>onOpen(item,idx)}>档案<CornerDownLeft size={12}/></button>
+    </div>
+  </li>
+})
 
 export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=false}){
   const polaris=usePolaris(),w=useWorkspace()
@@ -25,8 +55,8 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   const [directionMode,setDirectionMode]=useState(init.directionMode||'and')
   const [openCategory,setOpenCategory]=useState(null)
   const [activeIndex,setActiveIndex]=useState(0)
-  const [limitCount,setLimitCount]=useState(20)
-  const inputRef=useRef(null),listRef=useRef(null),mountedRef=useRef(false),filterAreaRef=useRef(null),keyboardNavRef=useRef(false)
+  const [limitCount,setLimitCount]=useState(INITIAL_BATCH)
+  const inputRef=useRef(null),listRef=useRef(null),sentinelRef=useRef(null),mountedRef=useRef(false),filterAreaRef=useRef(null),keyboardNavRef=useRef(false)
   useEffect(()=>{if(active && (typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(pointer: fine)').matches))inputRef.current?.focus({preventScroll:true})},[active])
   useEffect(()=>{if(focusSignal>0&&active){inputRef.current?.focus({preventScroll:true});inputRef.current?.select?.()}},[focusSignal,active])
   useEffect(()=>{
@@ -78,6 +108,15 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   const savedKeySig=useMemo(()=>(w?.state?.items||[]).map(item=>item.key).sort().join('\0'),[w?.state?.items])
   const savedKeys=useMemo(()=>new Set(savedKeySig?savedKeySig.split('\0'):[]),[savedKeySig])
 
+  const matchMap=useMemo(()=>{
+    const map=new Map()
+    for(const item of allMentors){
+      const m=polaris.match(item)
+      if(m)map.set(item.key,m)
+    }
+    return map
+  },[allMentors,polaris.match])
+
   const {sortedResults,totalMatches}=useMemo(()=>{
     const q=deferredQuery.trim().toLowerCase()
     const variants=q?nameVariants(deferredQuery.trim()).map(v=>v.toLowerCase()):[]
@@ -91,19 +130,48 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
         const aSaved=savedKeys.has(a.key)?1:0,bSaved=savedKeys.has(b.key)?1:0
         if(aSaved!==bSaved)return bSaved-aSaved
       }
-      const ma=polaris.match(a)?.score??-1,mb=polaris.match(b)?.score??-1
+      const ma=matchMap.get(a.key)?.score??-1,mb=matchMap.get(b.key)?.score??-1
       if(ma!==mb&&!q)return mb-ma
       return (b.rating??-1)-(a.rating??-1)||(b.doctoral?1:0)-(a.doctoral?1:0)||a.name.localeCompare(b.name,'zh-CN')
     })
     return {sortedResults:sorted,totalMatches:filtered.length}
-  },[allMentors,selectedColleges,selectedFilters,directionMode,deferredQuery,polaris.match,savedKeys])
+  },[allMentors,selectedColleges,selectedFilters,directionMode,deferredQuery,matchMap,savedKeys])
 
   const results=useMemo(()=>sortedResults.slice(0,limitCount),[sortedResults,limitCount])
+  const hasMore=totalMatches>results.length
+  const sortedResultsRef=useRef(sortedResults)
+  sortedResultsRef.current=sortedResults
 
   useEffect(()=>{
     if(!mountedRef.current){mountedRef.current=true;return}
-    setActiveIndex(0);setLimitCount(20)
+    setActiveIndex(0)
+    setLimitCount(INITIAL_BATCH)
+    listRef.current?.scrollTo({top:0})
   },[deferredQuery,selectedColleges,selectedFilters,directionMode])
+
+  const loadMore=useCallback(()=>{
+    setLimitCount(c=>c>=totalMatches?c:Math.min(totalMatches,c+LOAD_BATCH))
+  },[totalMatches])
+
+  useEffect(()=>{
+    if(!active||!hasMore)return
+    const sentinel=sentinelRef.current
+    const root=listRef.current
+    if(!sentinel||!root)return
+    if(typeof IntersectionObserver==='undefined')return
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting))loadMore()
+    },{root,rootMargin:'600px 0px'})
+    observer.observe(sentinel)
+    return()=>observer.disconnect()
+  },[active,hasMore,results.length,loadMore])
+
+  const onListScroll=useCallback(event=>{
+    if(!hasMore)return
+    const el=event.currentTarget
+    if(el.scrollHeight-el.scrollTop-el.clientHeight<600)loadMore()
+  },[hasMore,loadMore])
+
   const safeIndex=Math.min(activeIndex,Math.max(0,results.length-1))
 
   const activeFilterItems=useMemo(()=>[
@@ -117,22 +185,36 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   const hasAnyCriteria=Boolean(query.trim()||activeFilterItems.length)
   const activeGroup=MENTOR_FILTER_GROUPS.find(g=>g.id===openCategory)
   const activeHotIds=HOT_FILTER_IDS
+  const qTerms=useMemo(()=>deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean),[deferredQuery])
 
-  function openDossier(item,idx=safeIndex){
+  const openDossier=useCallback((item,idx=0)=>{
     if(!item)return
     polaris.openMentor(item,{
       origin:{
         label:'返回查看导师',
-        list:sortedResults,
+        list:sortedResultsRef.current,
         index:idx,
-        onStep:(nextIdx)=>setActiveIndex(nextIdx),
+        onStep:(nextIdx)=>{
+          setLimitCount(c=>nextIdx+12>c?Math.min(sortedResultsRef.current.length,nextIdx+LOAD_BATCH):c)
+          setActiveIndex(nextIdx)
+        },
       },
     })
-  }
-  function askMentor(item){
+  },[polaris.openMentor])
+
+  const askMentor=useCallback(item=>{
     if(!item||!onAsk)return
     onAsk(`详细分析${item.name}（${item.college}）的研究方向、培养风格与优缺点风险，结合评价归纳与公开档案说明。`)
-  }
+  },[onAsk])
+
+  const handleSave=useCallback(item=>{
+    w?.saveMentor?.({key:item.key,name:item.name,college:item.college}).catch(w.fail)
+  },[w?.saveMentor,w?.fail])
+
+  const handleRowHover=useCallback(idx=>{
+    if(!keyboardNavRef.current)setActiveIndex(idx)
+  },[])
+
   function onKeyDown(event){
     if(isImeComposing(event))return
     if(event.key==='Escape'){
@@ -144,7 +226,8 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
     if(event.key==='ArrowDown'){
       event.preventDefault()
       keyboardNavRef.current=true
-      const next=(safeIndex+1)%results.length
+      if(safeIndex+12>=results.length&&hasMore)loadMore()
+      const next=safeIndex+1<results.length?safeIndex+1:(hasMore?safeIndex:0)
       setActiveIndex(next)
       listRef.current?.querySelectorAll('[data-qs-item]')[next]?.scrollIntoView({block:'nearest'})
     }else if(event.key==='ArrowUp'){
@@ -161,7 +244,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   }
 
   const headerActions=<div className="qs-header-tools">
-    <span className="quick-search-meta">{hasAnyCriteria?`显示 ${results.length} / 共 ${totalMatches} 位匹配`:`全校 ${allMentors.length} 位导师`}</span>
+    <span className="quick-search-meta">{hasAnyCriteria?`共 ${totalMatches} 位匹配`:`全校 ${allMentors.length} 位导师`}</span>
     <ExportMenu
       variant="compact"
       label="导出结果"
@@ -275,38 +358,27 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
         {orFallbackCount>0&&<button type="button" className="secondary-button" onClick={()=>setDirectionMode('or')}>切换为满足任一研究方向（共 {orFallbackCount} 位）</button>}
         {hasAnyCriteria&&<button type="button" className="secondary-button" onClick={()=>{setQuery('');clearAllFilters()}}>清空全部筛选与搜索词</button>}
       </div>
-    </div>:<ul className="quick-search-list" ref={listRef} aria-label="导师速查结果" onPointerMove={()=>{keyboardNavRef.current=false}}>
+    </div>:<ul className="quick-search-list" ref={listRef} aria-label="导师速查结果" onScroll={onListScroll} onPointerMove={()=>{keyboardNavRef.current=false}}>
       {results.map((item,idx)=>{
-        const match=polaris.match(item)
-        const saved=savedKeys.has(item.key)
-        const bad=item.flags?.some(f=>f.tone==='bad')
-        const qTerms=deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
-        const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>(qTerms.length===1||term.length>=2)&&name.toLowerCase().includes(term))):[]
-        return <li key={item.key} data-qs-item className={'qs-item'+(idx===safeIndex?' active':'')} onPointerEnter={()=>{if(!keyboardNavRef.current)setActiveIndex(idx)}}>
-          <button type="button" className="qs-item-main" aria-current={idx===safeIndex?'true':undefined} onClick={()=>openDossier(item,idx)}>
-            <Avatar name={item.name} size={40} tone={bad?'risk':undefined}/>
-            <div className="qs-item-body">
-              <div className="qs-item-title">
-                <strong>{item.name}</strong>
-                {item.doctoral&&<span className="badge-doctoral"><GraduationCap size={11}/>博导</span>}
-                {item.title&&<span className="qs-role">{item.title}</span>}
-                <small>{item.college}{item.group?' · '+item.group:''}</small>
-                <Stars value={item.rating}/>
-              </div>
-              {matchedStudents.length>0&&<span className="qs-student-match">2026名册学生：{matchedStudents.slice(0,4).join('、')}{matchedStudents.length>4?` 等${matchedStudents.length}人`:''}</span>}
-              <FlagChips insight={item} tones={['bad','good']}/>
-              {item.directions&&<p className="qs-directions" title={formatDirectionLine(String(item.directions))}>{formatDirectionLine(String(item.directions))}</p>}
-            </div>
-            {match&&<MatchRing match={match} size={36}/>}
-          </button>
-          <div className="qs-item-actions">
-            {w?.state&&<button type="button" className={'qs-save-btn'+(saved?' is-on':'')} title={saved?'移出候选库':'收藏到候选库'} aria-label={(saved?'取消收藏 ':'收藏 ')+item.name} onClick={()=>w.saveMentor({key:item.key,name:item.name,college:item.college}).catch(w.fail)}><Bookmark size={13} fill={saved?'currentColor':'none'} aria-hidden="true"/><span aria-hidden="true">{saved?'已藏':'收藏'}</span></button>}
-            {onAsk&&<button type="button" className="icon-button" disabled={busy} title={`向北极星提问 ${item.name}`} aria-label={`向北极星提问 ${item.name}`} onClick={()=>askMentor(item)}><MessageCircleQuestion size={14}/></button>}
-            <button type="button" className="qs-open-btn" onClick={()=>openDossier(item,idx)}>档案<CornerDownLeft size={12}/></button>
-          </div>
-        </li>
+        const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>(qTerms.length===1||term.length>=2)&&name.toLowerCase().includes(term))):null
+        return <QuickSearchRow
+          key={item.key}
+          item={item}
+          idx={idx}
+          isActive={idx===safeIndex}
+          saved={savedKeys.has(item.key)}
+          match={matchMap.get(item.key)||null}
+          matchedStudents={matchedStudents}
+          canSave={Boolean(w?.state)}
+          canAsk={Boolean(onAsk)}
+          busy={busy}
+          onHover={handleRowHover}
+          onOpen={openDossier}
+          onSave={handleSave}
+          onAsk={askMentor}
+        />
       })}
-      {totalMatches>results.length&&<li className="qs-more-row"><button type="button" className="secondary-button qs-more-btn" onClick={()=>setLimitCount(c=>c+32)}>显示更多匹配导师（余 {totalMatches-results.length} 位）</button></li>}
+      {hasMore?<li ref={sentinelRef} className="qs-sentinel" aria-hidden="true"/>:totalMatches>INITIAL_BATCH&&<li className="qs-list-end" aria-hidden="true">已展示全部 {totalMatches} 位导师</li>}
     </ul>}
     {results.length>0&&<footer className="qs-kbd-legend" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开档案</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> 向北极星提问</span></footer>}
   </section>
