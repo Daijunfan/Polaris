@@ -127,19 +127,15 @@ test('matchScore：目标学院加分、非目标学院扣分，方向命中进�
   assert.ok(hit.score > baseline.score, `${hit.score} 应高于 ${baseline.score}`)
 })
 
-test('profiles 学院筛选支持复合学院：经济管理学院命中双聘导师，冯志勇按所属学院命中', () => {
+test('profiles 严格收口为四个计算机类学院：经管等非 CS 学院不进入数据集，冯志勇按网络空间安全学院命中', () => {
   const runtime = createToolRuntime(data)
   const economics = runtime.execute('query', {
     from: 'profiles',
     filters: [{field: 'college', op: 'eq', value: '经济管理学院'}],
     limit: 5000,
   })
-  assert.ok(economics.rows.length > 0)
-  assert.ok(economics.rows.every(row => String(row.college).split(/[、,，]+/).map(part => part.trim()).includes('经济管理学院')))
-  assert.ok(economics.rows.some(row => row.name === '王琦' && row.college === '经济管理学院、人工智能学院'), '经济管理学院筛选应命中经管、人工智能双聘导师')
+  assert.equal(economics.rows.length, 0, '非计算机类学院不应保留在 profiles 中')
 
-  // 冯志勇在资料中登记为“信息与通信工程学院、网络空间安全学院”，不是经济管理学院；
-  // 用他所属的复合学院字段同样验证：eq 能拆分复合学院并命中双聘记录。
   const security = runtime.execute('query', {
     from: 'profiles',
     filters: [{field: 'college', op: 'eq', value: '网络空间安全学院'}],
@@ -147,7 +143,7 @@ test('profiles 学院筛选支持复合学院：经济管理学院命中双聘�
   })
   const feng = security.rows.find(row => row.name === '冯志勇')
   assert.ok(feng, '冯志勇应能按网络空间安全学院命中')
-  assert.equal(feng.college, '信息与通信工程学院、网络空间安全学院')
+  assert.equal(feng.college, '网络空间安全学院')
 })
 
 test('requestedMentorCount 识别“每院/每个学院”的分组人数', () => {

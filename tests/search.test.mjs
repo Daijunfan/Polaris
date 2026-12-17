@@ -157,7 +157,8 @@ test('网安读博与就业路线分别按学术实力和培养条件科学排�
   assert.equal(phdPreview.red_flags??null,null)
 
   const crossCollege=runtime.execute('search',{terms:['6G'],limit:50})
-  assert.ok(crossCollege.rows.some(row=>row.college?.includes('信息与通信工程学院')))
+  assert.ok(crossCollege.rows.length>0)
+  assert.ok(crossCollege.rows.every(row=>['网络空间安全学院','计算机学院','人工智能学院','软件学院'].includes(row.college)))
 
   for(const term of ['就业','只读硕士','网络安全','网安']){
     const res=runtime.execute('search',{terms:[term],filters:[{field:'college',op:'eq',value:'网络空间安全学院'}],limit:30})

@@ -51,8 +51,8 @@ const allMentors = buildAllMentors(loadData())
 // 速查地图以「学院:姓名」为键，同名双聘导师也各自保留一条，故该键在全集中唯一。
 const keyOf = item => `${item.college}:${item.name}`
 
-test('三个筛选分组齐全，全部 32 个筛选项在全校 1309 位导师上均有匹配', () => {
-  assert.ok(allMentors.length >= 1300, `全校导师集不完整，仅 ${allMentors.length} 人`)
+test('三个筛选分组齐全，全部 32 个筛选项在四院 505 位导师上均有匹配', () => {
+  assert.equal(allMentors.length, 505, `四院导师集应为 505 人，实际 ${allMentors.length} 人`)
   assert.deepEqual(MENTOR_FILTER_GROUPS.map(group => group.id), ['conditions', 'qualifications', 'directions'])
   assert.deepEqual(MENTOR_FILTER_GROUPS.map(group => group.label), ['培养条件', '口碑资质', '研究方向'])
   assert.equal(MENTOR_FILTERS.length, 32)
@@ -194,14 +194,11 @@ test('双聘、多学院字符串归一化后能被任一学院筛选命中', ()
   assert.deepEqual(splitMentorColleges('计算机学院（国家示范性软件学院）、网络空间安全学院'), ['计算机学院', '网络空间安全学院'])
   assert.deepEqual(splitMentorColleges(''), [])
 
-  // 真实数据中的双聘导师：拆出的每个学院都必须是筛选入口。
-  const dual = allMentors.find(item => splitMentorColleges(item.college).length > 1)
-  assert.ok(dual, '数据中应存在双聘导师记录')
-  for (const college of splitMentorColleges(dual.college)) {
-    assert.ok(filterMentors(allMentors, { colleges: [college] }).some(item => keyOf(item) === keyOf(dual)), `${college} 未命中双聘导师 ${keyOf(dual)}`)
-  }
+  // 全部导师均严格归属四个计算机类学院，不再残留经管/信通/电子等学院。
+  const allowed = new Set(['网络空间安全学院', '计算机学院', '人工智能学院', '软件学院'])
+  assert.ok(allMentors.every(item => splitMentorColleges(item.college).every(c => allowed.has(c))), '不应包含非计算机类学院导师')
 
-  // 用真实导师克隆出需求中的双聘字符串，验证「未来学院」这类兼任学院同样可被筛选。
+  // 用真实导师克隆出需求中的双聘字符串，验证复合学院拆分后任一学院均可被筛选。
   const base = allMentors.find(item => item.college === '人工智能学院')
   assert.ok(base)
   const fixture = { ...base, college: '人工智能学院、未来学院（兼）' }

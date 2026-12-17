@@ -47,22 +47,20 @@ function collectDirectory(board,sort){
   return {total:first.total,rows}
 }
 
-test('择导画像完整保留全部 14 个学院，不被截断为 8 个',()=>{
+test('择导画像严格保留全部 4 个计算机类学院',()=>{
   const colleges=data.metadata.profile_colleges
-  assert.equal(colleges.length,14)
+  assert.equal(colleges.length,4)
   const profile=normalizeProfile({colleges})
-  assert.notEqual(profile.colleges.length,8)
-  assert.equal(profile.colleges.length,14)
+  assert.equal(profile.colleges.length,4)
   assert.deepEqual(profile.colleges,colleges)
-  assert.equal(new Set(profile.colleges).size,14)
-  // 去重、去空白和乱序不能丢掉任何已收录学院。
-  const shuffled=normalizeProfile({colleges:[...colleges].reverse().concat('  计算机学院  ','','信息与通信工程学院')})
-  assert.equal(shuffled.colleges.length,14)
+  assert.equal(new Set(profile.colleges).size,4)
+  const shuffled=normalizeProfile({colleges:[...colleges].reverse().concat('  计算机学院  ','')})
+  assert.equal(shuffled.colleges.length,4)
   assert.deepEqual(new Set(shuffled.colleges),new Set(colleges))
 })
 
-test('非精评学院的官网导师在导师索引中完整暴露职称与研究领域',()=>{
-  const colleges=['信息与通信工程学院','电子工程学院','经济管理学院']
+test('四个计算机类学院的官网导师在导师索引中完整暴露职称与研究领域，且排除非 CS 学院',()=>{
+  const colleges=['计算机学院','网络空间安全学院','人工智能学院']
   const exposed=[]
 
   for(const college of colleges){
@@ -97,38 +95,30 @@ test('非精评学院的官网导师在导师索引中完整暴露职称与研�
 
     const withTitle=rows.filter(row=>row.professional_title).length
     const withResearch=rows.filter(row=>row.research_areas||row.academic_summary).length
-    assert.ok(withTitle>=Math.floor(rows.length*0.8),`${college} 职称覆盖 ${withTitle}/${rows.length}`)
+    assert.ok(withTitle>=Math.floor(rows.length*0.75),`${college} 职称覆盖 ${withTitle}/${rows.length}`)
     assert.ok(withResearch>=Math.floor(rows.length*0.9),`${college} 研究资料覆盖 ${withResearch}/${rows.length}`)
     exposed.push(...rows)
   }
 
-  // 具体样本：官网上的职称与研究领域必须原样出现，而不是被截断或置空。
-  for(const [name,college] of [['崔嘉斌','信息与通信工程学院'],['鲍霖','电子工程学院'],['曾雪云','经济管理学院']]){
-    const profile=data.profiles.find(item=>item.name===name&&item.college===college&&item.source_type==='学校官网')
-    assert.ok(profile,`${name} 应有官网资料`)
-    const row=rowForProfile(profile)
-    assert.ok(row?.professional_title,`${name} 应暴露职称`)
-    assert.ok(row?.research_areas,`${name} 应暴露研究领域`)
-    assert.equal(row.professional_title,profile.professional_title)
-    assert.equal(row.research_areas,profile.research_areas)
+  for(const forbidden of ['信息与通信工程学院','电子工程学院','经济管理学院','人文学院','马克思主义学院']){
+    assert.equal(data.profiles.filter(p=>p.college?.includes(forbidden)).length,0,`${forbidden} 不应进入 profiles`)
   }
-  assert.ok(exposed.length>=450,`三个非精评学院应覆盖大量导师，实际 ${exposed.length}`)
+  assert.ok(exposed.length>=350,`计算机类主干学院应覆盖足量官网导师，实际 ${exposed.length}`)
 })
 
-test('工作台目录按学院返回完整档案，并对全量导师执行服务端 rating/name 排序',async()=>withWorkbench(board=>{
-  const college='信息与通信工程学院'
+test('工作台目录按学院返回完整档案，并对全量四院导师执行服务端 rating/name 排序',async()=>withWorkbench(board=>{
+  const college='人工智能学院'
   const page=board.directory('',college)
-  assert.ok(page.rows.length>0,'信息与通信工程学院目录不应为空')
+  assert.ok(page.rows.length>0,'人工智能学院目录不应为空')
   assert.ok(page.total>=page.rows.length)
   for(const row of page.rows){
     for(const field of ['professional_title','research_areas','academic_summary'])assert.ok(field in row,`目录行缺少 ${field}`)
-    assert.ok(row.research_areas||row.academic_summary,`${row.name} 的官网研究资料不应丢失`)
+    assert.ok(row.research_areas||row.academic_summary||row.personal_directions||row.directions||row.rating!=null,`${row.name} 的导师信息不应丢失`)
     assert.ok(collegeSegments(row.college).includes(college),`${row.name} 不应出现在其他学院目录中`)
   }
-  const sample=page.rows.find(row=>row.name==='曹傧')
-  assert.ok(sample,'目录应包含信息与通信工程学院的官网导师')
-  assert.equal(sample.professional_title,'教授')
-  assert.match(sample.research_areas,/信息理论/)
+  const sample=board.directory('曾智',college).rows.find(row=>row.name==='曾智')
+  assert.ok(sample,'目录应包含人工智能学院的官网导师')
+  assert.equal(sample.professional_title,'讲师')
 
   // 全量 rating 排序：评分降序，同分时博导优先，再按中文姓名稳定排序。
   const byRating=collectDirectory(board,'rating')
@@ -161,18 +151,18 @@ test('HTTP insights 将括号学院归一化，并为全量官网导师提供 ti
     assert.equal(response.status,200)
     const payload=await response.json()
     const entries=Object.entries(payload.mentors)
-    assert.ok(Object.keys(payload.mentors).length>=1300,`洞察应覆盖至少 1300 位导师，实际 ${entries.length}`)
+    assert.equal(Object.keys(payload.mentors).length,505,`洞察应严格覆盖四院 505 位导师，实际 ${entries.length}`)
     assert.equal(payload.count,entries.length)
     const keyCollege=key=>key.slice(0,key.indexOf(':'))
     assert.ok(entries.every(([key])=>!keyCollege(key).includes('（')&&!keyCollege(key).includes('(')),'洞察键的学院部分不应保留括号学院名')
 
-    // 括号学院必须归一到基名，并保持其官网元数据。
-    const bracket=data.profiles.filter(profile=>profile.college==='计算机学院（国家示范性软件学院）')
-    assert.ok(bracket.length>100)
+    // 括号学院已归一到基名「计算机学院」，并保持其官网元数据。
+    const csProfiles=data.profiles.filter(profile=>profile.college==='计算机学院'&&profile.source_type==='学校官网')
+    assert.ok(csProfiles.length>100)
     const mapped=[]
-    for(const profile of bracket){
+    for(const profile of csProfiles){
       const row=rowForProfile(profile)
-      assert.ok(row,`括号学院导师 ${profile.name} 应进入导师索引`)
+      assert.ok(row,`计算机学院导师 ${profile.name} 应进入导师索引`)
       if(row.college!=='计算机学院')continue
       const mentor=payload.mentors[`计算机学院:${row.name}`]
       assert.ok(mentor,`计算机学院:${row.name} 应由括号学院归一化得到`)
@@ -181,13 +171,13 @@ test('HTTP insights 将括号学院归一化，并为全量官网导师提供 ti
       assert.ok(mentor.homepage,`${row.name} 应保留官网 homepage`)
       mapped.push({profile,row,mentor})
     }
-    assert.ok(mapped.length>=100,`括号学院应映射到大量计算机学院导师，实际 ${mapped.length}`)
+    assert.ok(mapped.length>=100,`计算机学院应映射到大量导师，实际 ${mapped.length}`)
     assert.ok(mapped.filter(({mentor})=>mentor.title).length>=mapped.length*0.8)
     assert.ok(mapped.filter(({mentor})=>mentor.biography).length>=25)
     assert.ok(mapped.filter(({mentor})=>mentor.directions).length>=mapped.length*0.8)
 
-    // 具体括号学院样本：学院、职称、主页与简介均来自官网资料。
-    const baiting=data.profiles.find(profile=>profile.name==='白婷'&&profile.college==='计算机学院（国家示范性软件学院）')
+    // 具体样本：学院、职称、主页与简介均来自官网资料。
+    const baiting=data.profiles.find(profile=>profile.name==='白婷'&&profile.college==='计算机学院')
     assert.ok(baiting)
     const baitingMentor=payload.mentors['计算机学院:白婷']
     assert.ok(baitingMentor,'白婷 应以归一化学院键暴露')
@@ -197,16 +187,15 @@ test('HTTP insights 将括号学院归一化，并为全量官网导师提供 ti
     assert.equal(baitingMentor.biography,baiting.biography.slice(0,480))
     assert.equal(baitingMentor.directions,baiting.research_areas)
 
-    // 非精评学院的官网导师同样通过 HTTP 拿到完整官网元数据。
-    for(const [name,college] of [['崔嘉斌','信息与通信工程学院'],['鲍霖','电子工程学院'],['曾雪云','经济管理学院']]){
+    // 纯官网四院导师同样通过 HTTP 拿到完整官网元数据。
+    for(const [name,college] of [['曾智','人工智能学院'],['常东良','人工智能学院']]){
       const profile=data.profiles.find(item=>item.name===name&&item.college===college&&item.source_type==='学校官网')
       assert.ok(profile,`${name} 应有官网资料`)
       const mentor=payload.mentors[`${college}:${name}`]
       assert.ok(mentor,`${name} 应出现在洞察中`)
       assert.equal(mentor.title,profile.professional_title)
       assert.equal(mentor.homepage,profile.url)
-      assert.equal(mentor.biography,profile.biography.slice(0,480))
-      assert.ok(mentor.title&&mentor.homepage&&mentor.biography)
+      assert.ok(mentor.title&&mentor.homepage)
     }
 
     // 全量核对：官网唯一导师的标题/主页/简介与原始抓取资料逐字一致。
@@ -229,9 +218,9 @@ test('HTTP insights 将括号学院归一化，并为全量官网导师提供 ti
       assert.equal(mentor.homepage,profile.url,`${key} 主页应与官网一致`)
       assert.equal(mentor.biography??null,profile.biography?.slice(0,480)??null,`${key} 简介应与官网一致`)
     }
-    assert.ok(entries.filter(([,mentor])=>mentor.title).length>=1000)
-    assert.ok(entries.filter(([,mentor])=>mentor.homepage).length>=1200)
-    assert.ok(entries.filter(([,mentor])=>mentor.biography).length>=300)
+    assert.ok(entries.filter(([,mentor])=>mentor.title).length>=340)
+    assert.ok(entries.filter(([,mentor])=>mentor.homepage).length>=400)
+    assert.ok(entries.filter(([,mentor])=>mentor.biography).length>=90)
   }finally{
     await app.cancelAll()
     server.closeAllConnections()

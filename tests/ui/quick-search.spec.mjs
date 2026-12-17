@@ -200,7 +200,7 @@ test('速查导师支持多维度多选 filter 叠加、学院多选、单项移
 
   await directionToggle.click()
   await expect(directionToggle).toContainText('任一方向')
-  await expect.poll(matchCount,{timeout:10000}).toBeGreaterThan(150)
+  await expect.poll(matchCount,{timeout:10000}).toBeGreaterThan(60)
   if(bothDirections!==null)expect(await matchCount()).toBeGreaterThanOrEqual(bothDirections)
 
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)

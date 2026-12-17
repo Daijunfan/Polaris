@@ -79,7 +79,7 @@ test('真实网页快照可查询、关联历史导师及可视化，来源保�
   assert.equal(data.students.length,original.students.length)
   assert.equal(data.students.filter(row=>row.admission_type==='exam').length,118)
   const runtime=createToolRuntime(data),catalog=runtime.execute('catalog')
-  assert.ok(catalog.datasets.some(dataset=>dataset.name==='profiles'&&dataset.count===web.profiles.length))
+  assert.ok(catalog.datasets.some(dataset=>dataset.name==='profiles'&&dataset.count===data.profiles.length))
   assert.ok(catalog.sources.length<=12)
   const first=runtime.execute('query',{from:'profiles',limit:1}),second=runtime.execute('query',{from:'profiles',limit:1,offset:1})
   assert.deepEqual(first.sources.map(source=>source.id),data.profiles[0].source_ids)

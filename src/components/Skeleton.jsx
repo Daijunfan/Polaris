@@ -14,7 +14,7 @@ export function MessageListSkeleton() {
 export function QuickSearchSkeleton({ rows = 5 }) {
   return (
     <div className="qs-skeleton-list" aria-busy="true">
-      <span className="sr-only" role="status">正在加载全校导师档案…</span>
+      <span className="sr-only" role="status">正在加载导师档案…</span>
       {Array.from({ length: rows }, (_, i) => (
         <div className="qs-skeleton-item" key={i} aria-hidden="true">
           <span className="skeleton-box skeleton-avatar" />

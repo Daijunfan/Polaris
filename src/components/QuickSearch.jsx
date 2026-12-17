@@ -244,7 +244,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
   }
 
   const headerActions=<div className="qs-header-tools">
-    <span className="quick-search-meta">{hasAnyCriteria?`共 ${totalMatches} 位匹配`:`全校 ${allMentors.length} 位导师`}</span>
+    <span className="quick-search-meta">{hasAnyCriteria?`共 ${totalMatches} 位匹配`:`共 ${allMentors.length} 位导师`}</span>
     <ExportMenu
       variant="compact"
       label="导出结果"
@@ -255,7 +255,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
         kind: 'mentors',
         format,
         keys: sortedResults.map(m => m.key),
-        title: hasAnyCriteria ? '符合条件的导师名单' : '全校导师汇总名单',
+        title: hasAnyCriteria ? '符合条件的导师名单' : '四院导师汇总名单',
         filtersApplied: [...activeFilterItems.map(i => i.label), ...(query.trim() ? [`关键词：${query.trim()}`] : [])],
       })}
       onSuccess={({ filename }) => w?.setMessage?.(`已导出 ${filename}`)}

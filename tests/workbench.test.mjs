@@ -188,15 +188,17 @@ test('候选库和当前对比分别读取，未收藏人选可比较，报告�
   assert.equal(board.execute({action:'report'},runtime).file.count,2)
   assert.equal(board.execute({action:'report',scope:'library'},runtime).file.count,3)
 }))
-test('学院列表已归一化，可按官网学院筛选，HTML报告使用新版视觉与SVG图表',async()=>workspace(async board=>{
+test('学院列表已归一化，严格保留四个计算机类学院，HTML报告使用新版视觉与SVG图表',async()=>workspace(async board=>{
   const colleges=board.snapshot().colleges
   assert.ok(!colleges.includes('计算机学院（国家示范性软件学院）'))
+  assert.equal(colleges.length,4)
   assert.ok(colleges.includes('计算机学院'))
-  assert.ok(colleges.includes('信息与通信工程学院'))
+  assert.ok(colleges.includes('人工智能学院'))
+  assert.ok(!colleges.includes('信息与通信工程学院'))
 
-  const rows=board.directory('','信息与通信工程学院').rows
+  const rows=board.directory('','人工智能学院').rows
   assert.ok(rows.length>0)
-  assert.ok(rows.every(row=>row.college.split(/[、,，]+/).includes('信息与通信工程学院')))
+  assert.ok(rows.every(row=>row.college.split(/[、,，]+/).includes('人工智能学院')))
 
   const people=board.directory().rows.slice(0,3)
   board.addItems(people);board.setComparison(people)

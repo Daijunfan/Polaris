@@ -123,13 +123,14 @@ test('科研强度与培养标签区分真实学术成果、合作带教与条�
   assert.ok(labels(nan).includes('资源充足'))
 })
 
-test('学院归一化覆盖14个学院，南国顺无骂人标签且体现高分生源，付俊松有经费充足标签',()=>{
+test('学院归一化严格收口为4个计算机类学院，南国顺无骂人标签且体现高分生源，付俊松有经费充足标签',()=>{
   const colleges=data.metadata.profile_colleges
-  assert.equal(colleges.length,14)
-  assert.equal(new Set(colleges).size,14)
+  assert.equal(colleges.length,4)
+  assert.equal(new Set(colleges).size,4)
   assert.ok(colleges.every(college=>typeof college==='string'&&college.trim()))
   assert.ok(!colleges.includes('计算机学院（国家示范性软件学院）'),'重复学院名应已归一化')
   assert.ok(colleges.includes('计算机学院'))
+  assert.ok(!colleges.includes('经济管理学院'),'非计算机类学院不应保留')
 
   const nan=insight('南国顺')
   const choice=nan.flags.find(flag=>flag.id==='student_choice')

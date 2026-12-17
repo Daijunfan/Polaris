@@ -119,7 +119,7 @@ test('新克隆无密钥环境可通过内置项目绑定机制开箱解密，�
     assert.equal(parsed.mode, 'builtin')
     assert.equal(parsed.mentors, 414)
     assert.equal(parsed.reviews, 309)
-    assert.equal(parsed.profiles, 1245)
+    assert.equal(parsed.profiles, 440)
     assert.equal(parsed.namedStudents, 376)
     assert.equal(parsed.namedExams, 158)
   } finally {
@@ -224,7 +224,7 @@ test('unlockBuiltinRuntime 在存在不匹配 MENTOR_VAULT_KEY 时仍允许 load
     assert.equal(unlocked.metadata.vault_mode, 'builtin')
     assert.equal(unlocked.mentors.length, 414)
     assert.equal(unlocked.reviews.length, 309)
-    assert.equal(unlocked.profiles.length, 1245)
+    assert.equal(unlocked.profiles.length, 440)
 
     const directVault = loadData(vaultFilePath('dataset', dataDir))
     assert.equal(directVault.metadata.vault_locked, false)

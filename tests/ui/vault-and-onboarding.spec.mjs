@@ -130,7 +130,7 @@ test('锁定状态下的保险库端点、零结果保护与无报错前端展�
     await page.getByRole('button', { name: '查看导师', exact: true }).click()
     const quick = page.getByRole('region', { name: '查看导师', exact: true })
     await expect(quick).toBeVisible()
-    await expect(quick.locator('.quick-search-meta')).toContainText('全校 0 位导师')
+    await expect(quick.locator('.quick-search-meta')).toContainText('共 0 位导师')
 
     await page.locator('header.topbar').getByRole('button', { name: '候选库', exact: true }).click()
     await expect(quick).toBeHidden()

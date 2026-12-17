@@ -856,11 +856,11 @@ test('存在不匹配的 MENTOR_VAULT_KEY 时启动锁定，POST /api/vault/unlo
 
     const dirRes = await localCall('/api/workbench/directory')
     assert.equal(dirRes.status, 200)
-    assert.equal(dirRes.body.total, 1309)
+    assert.equal(dirRes.body.total, 505)
 
     const insightsRes = await localCall('/api/insights')
     assert.equal(insightsRes.status, 200)
-    assert.equal(insightsRes.body.count, 1309)
+    assert.equal(insightsRes.body.count, 505)
 
     const queryRes = await localCall('/api/tools/query', 'POST', { from: 'mentors', limit: 3 })
     assert.equal(queryRes.status, 200)

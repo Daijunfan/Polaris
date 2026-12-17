@@ -46,7 +46,7 @@ export const Sidebar = memo(function Sidebar({ chats, chatId, page, mentorCount 
     <div className="sidebar-heading"><button className="brand" onClick={start} aria-label={`${APP_NAME}首页`}><AgentMark/><strong>{APP_NAME}</strong></button><button className="icon-button sidebar-mobile-close" aria-label="关闭对话列表" onClick={onClose}><X size={18}/></button></div>
     <button className="new-chat" onClick={start}><Plus size={15}/><span>开启新对话</span><kbd aria-hidden="true">{isMac ? '⌘N' : 'Ctrl N'}</kbd></button>
     <div className="sidebar-quick-links" role="navigation" aria-label="快捷入口">
-      {onOpenMentors && <button type="button" className={`sidebar-nav-link${page==='mentors'?' is-active':''}`} onClick={onOpenMentors}><Compass size={14} aria-hidden="true"/><span>导师档案库</span>{mentorCount > 0 && <small title="全校收录导师总数（含官网档案与评价库）">{mentorCount}</small>}</button>}
+      {onOpenMentors && <button type="button" className={`sidebar-nav-link${page==='mentors'?' is-active':''}`} onClick={onOpenMentors}><Compass size={14} aria-hidden="true"/><span>导师档案库</span>{mentorCount > 0 && <small title="四院收录导师总数（含官网档案与评价库）">{mentorCount}</small>}</button>}
       {onOpenLibrary && <button type="button" className={`sidebar-nav-link${page==='library'?' is-active':''}`} onClick={onOpenLibrary}><Bookmark size={14} aria-hidden="true"/><span>我的候选库</span>{savedCount > 0 && <small className="is-accent">{savedCount}</small>}</button>}
       {onOpenSources && <button type="button" className="sidebar-nav-link" onClick={onOpenSources}><Database size={14} aria-hidden="true"/><span>评价与数据源</span></button>}
     </div>
