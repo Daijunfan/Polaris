@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { publicActivity, publicActivityList, publicArtifact, publicMessage, publicSource, publicSourceContent, publicText, publicTool } from '../lib/presentation.js'
 import { nameVariants } from '../lib/insights.js'
-import { loadData } from '../lib/data.js'
+import { loadData, maskStudentName } from '../lib/data.js'
 import {
   getRuntimeVaultState,
   isVaultConfigured,
@@ -591,7 +591,8 @@ export function createApplication({ data = loadData(), store = createStore(), co
         const totalEntries=rawEntries.length+totalTableRows
         if(mentorQuery||keywordQuery){
           const mentorNeedles=mentorQuery?[...new Set([mentorQuery,...nameVariants(mentorQuery)])].map(v=>v.toLocaleLowerCase()):[]
-          const keywordNeedles=keywordQuery?[...new Set([keywordQuery,...nameVariants(keywordQuery)])].map(v=>v.toLocaleLowerCase()):[]
+          const maskedKeyword=keywordQuery?maskStudentName(keywordQuery):null
+          const keywordNeedles=keywordQuery?[...new Set([keywordQuery,...(maskedKeyword?[maskedKeyword]:[]),...nameVariants(keywordQuery)])].map(v=>v.toLocaleLowerCase()):[]
           const matched=[]
           for(const entry of rawEntries){
             const titleLower=String(entry.title||'').toLocaleLowerCase()

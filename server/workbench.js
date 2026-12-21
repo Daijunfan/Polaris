@@ -6,7 +6,7 @@ import {mentorKey,normalizeCollege as normalizeCollegeName} from '../lib/mentor-
 import {splitMentorColleges} from '../lib/mentor-filters.js'
 import {nameVariants} from '../lib/insights.js'
 import {plans,planById} from '../lib/plans.js'
-import {mentorComparisonFields,defaultComparisonFields,fieldLabels,comparisonGoals,mentorFilterFields,contactStatuses} from '../lib/fields.js'
+import {mentorComparisonFields,defaultComparisonFields,fieldLabels,comparisonGoals,mentorFilterFields,contactStatuses,maskStudentName} from '../lib/fields.js'
 import {createToolRuntime} from '../lib/tools.js'
 import {cleanDirectionText,formatDisciplineText,publicSource,publicWebUrl} from '../lib/presentation.js'
 import {csvText,escapeHtml as escape} from '../lib/formatting.js'
@@ -272,7 +272,7 @@ export function createWorkbench({store,data}){
   function detail(key){
     const person=find(key);if(!person)throw new Error('导师不存在')
     const rosterStudents=person.mentor_id?(data.students||[]).filter(student=>student.mentor_id===person.mentor_id).map(student=>({
-      student_name:student.student_name||null,
+      student_name:maskStudentName(student.student_name)||null,
       program:student.program||null,
       admission_type:student.admission_type||null,
       score_first:student.score_first??null,

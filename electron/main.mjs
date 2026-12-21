@@ -640,10 +640,12 @@ if (gotLock) {
       await session.defaultSession.setProxy({ mode: 'direct' }).catch(() => {})
       // Clear stale HTTP cache across app upgrades so hashed JS chunks never mismatch cached index.html.
       await session.defaultSession.clearCache().catch(() => {})
+      const updateSession = session.fromPartition('polaris-updater')
       updater = createDesktopUpdater({
         app,
         getMainWindow: () => mainWindow,
         logDesktop,
+        fetchImpl: (url, opts) => updateSession.fetch(url, opts),
       })
       globalThis.__polarisDesktopUpdater = updater
       setupMenu()

@@ -2133,7 +2133,7 @@ test('Round 1 #1：/api/sources/:id 对结构化表格来源按 mentor/q 精准�
     const studentQ = await (await fetch(`${base}/api/sources/S3?q=${encodeURIComponent('晏子尧')}`)).json()
     assert.equal(studentQ.matched_entries, 1)
     assert.equal(studentQ.table.rows.length, 1)
-    assert.equal(studentQ.table.rows[0].student_name, '晏子尧')
+    assert.equal(studentQ.table.rows[0].student_name, '晏*尧')
     assert.equal(studentQ.table.rows[0].mentor_name, '吕昕晨')
 
     const miss = await (await fetch(`${base}/api/sources/S3?mentor=${encodeURIComponent('不存在导师甲')}`)).json()
@@ -2312,7 +2312,7 @@ test('Round 1 #3：学生跨表直查提示、长对话空查早停与未命中�
     const res1 = await runAgent({ chat: longChat, text: '看看晏子尧的考研分数', data, dataRevision: 'r1', config: cfg, store, emit: () => {}, signal: ac1.signal })
     assert.equal(res1.status, 'complete')
     assert.match(res1.content, /吕昕晨/)
-    assert.ok(calls[0].messages[0].content.includes('直查提示') && calls[0].messages[0].content.includes('晏子尧'))
+    assert.ok(calls[0].messages[0].content.includes('直查提示') && calls[0].messages[0].content.includes('晏*尧'))
     assert.equal(res1.tools.length, 1, '长对话中查晏子尧应一步命中 students')
 
     // 3b. Empty-loop early stop stops after 3 empty rounds instead of 12 rounds

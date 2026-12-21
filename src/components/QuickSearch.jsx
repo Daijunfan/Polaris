@@ -6,6 +6,7 @@ import ExportMenu from './ExportMenu.jsx'
 import {usePolaris} from '../insights.jsx'
 import {useWorkspace} from '../workspace.jsx'
 import {nameVariants} from '../../lib/insights.js'
+import {maskStudentName} from '../../lib/fields.js'
 import {MENTOR_FILTER_GROUPS,MENTOR_FILTER_MAP,computeFacetCounts,filterMentors,shortCollegeName,splitMentorColleges} from '../../lib/mentor-filters.js'
 import {formatDirectionLine} from '../presentation.js'
 import {loadQuickSearchSessionFilters,saveQuickSearchSessionFilters} from '../quick-search-session.js'
@@ -360,7 +361,7 @@ export default memo(function QuickSearch({active=true,focusSignal=0,onAsk,busy=f
       </div>
     </div>:<ul className="quick-search-list" ref={listRef} aria-label="导师速查结果" onScroll={onListScroll} onPointerMove={()=>{keyboardNavRef.current=false}}>
       {results.map((item,idx)=>{
-        const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>(qTerms.length===1||term.length>=2)&&name.toLowerCase().includes(term))):null
+        const matchedStudents=qTerms.length&&Array.isArray(item.studentNames)?item.studentNames.filter(name=>qTerms.some(term=>{const low=name.toLowerCase();const masked=String(maskStudentName(term)||'').toLowerCase();return (qTerms.length===1||term.length>=2)&&(low.includes(term)||(masked&&low.includes(masked)))})):null
         return <QuickSearchRow
           key={item.key}
           item={item}

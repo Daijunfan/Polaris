@@ -26,9 +26,19 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
 }
 
-export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}, onBeforeInstallQuit = null }) {
+export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}, onBeforeInstallQuit = null, fetchImpl = null }) {
   const currentVersion = normalizeVersion(app.getVersion())
   const prefsFile = path.join(app.getPath('userData'), 'update-prefs.json')
+  async function updateFetch(url, options) {
+    if (typeof fetchImpl === 'function') {
+      try {
+        return await fetchImpl(url, options)
+      } catch (err) {
+        logDesktop('updater:fetch-fallback', String(err?.message || err))
+      }
+    }
+    return globalThis.fetch(url, options)
+  }
   let prefs = normalizeUpdatePrefs()
   try {
     if (fs.existsSync(prefsFile)) {
@@ -106,6 +116,7 @@ export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}
           platform: process.platform,
           arch: process.arch,
           feedUrl: process.env.POLARIS_UPDATE_FEED_URL || DEFAULT_UPDATE_FEED_URL,
+          fetchImpl: updateFetch,
         })
         logDesktop('updater:check', `current=${currentVersion} latest=${result.latestVersion} available=${result.available} asset=${result.asset?.name || 'none'}`)
         return setState({
@@ -149,7 +160,7 @@ export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}
       error: '',
     })
 
-    const response = await fetch(asset.url, {
+    const response = await updateFetch(asset.url, {
       headers: { 'User-Agent': `Polaris-Desktop/${currentVersion}` },
       redirect: 'follow',
       signal: AbortSignal.timeout(10 * 60 * 1000),
@@ -224,6 +235,7 @@ export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}
     const sourceApp = path.join(mountDir, appEntry)
     const scriptPath = path.join(updateDir, 'apply-update.sh')
     const logPath = path.join(app.getPath('userData'), 'polaris-update.log')
+    const openFlag = process.env.POLARIS_UPDATE_RELAUNCH_BG === '1' ? '-g ' : ''
     const script = `#!/bin/sh
 set -e
 PID=${process.pid}
@@ -255,7 +267,7 @@ else
 fi
 /usr/bin/hdiutil detach "$MNT" -quiet -force >/dev/null 2>&1 || true
 rm -rf "$DIR" >/dev/null 2>&1 || true
-env -u ELECTRON_RUN_AS_NODE /usr/bin/open -a "$DST" >> "$LOG" 2>&1 || true
+env -u ELECTRON_RUN_AS_NODE /usr/bin/open ${openFlag}-a "$DST" >> "$LOG" 2>&1 || true
 `
     await fsp.writeFile(scriptPath, script, { mode: 0o755 })
     const child = spawn('/bin/sh', [scriptPath], {
@@ -265,11 +277,50 @@ env -u ELECTRON_RUN_AS_NODE /usr/bin/open -a "$DST" >> "$LOG" 2>&1 || true
     child.unref()
   }
 
-  async function installWindowsExe(exePath) {
-    const child = spawn(exePath, [], {
+  async function installWindowsExe(exePath, updateDir) {
+    const appExe = process.execPath
+    const installDir = path.dirname(appExe)
+    const isPackagedExe = /polaris\.exe$/i.test(path.basename(appExe))
+    const logPath = path.join(app.getPath('userData'), 'polaris-update.log')
+    if (!isPackagedExe) {
+      const child = spawn(exePath, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.unref()
+      return
+    }
+    const scriptPath = path.join(updateDir, 'apply-update.cmd')
+    const lines = [
+      '@echo off',
+      'setlocal',
+      `set "PID=${process.pid}"`,
+      `set "EXE=${exePath}"`,
+      `set "APP=${appExe}"`,
+      `set "INSTDIR=${installDir}"`,
+      `set "LOG=${logPath}"`,
+      'echo [%DATE% %TIME%] updater started pid=%PID% exe=%EXE% inst=%INSTDIR% >> "%LOG%"',
+      'set /a i=0',
+      ':waitloop',
+      'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL',
+      'if not errorlevel 1 (',
+      '  set /a i+=1',
+      '  if %i% LSS 80 (',
+      '    timeout /t 1 /nobreak >NUL',
+      '    goto waitloop',
+      '  )',
+      ')',
+      'echo [%DATE% %TIME%] launching silent NSIS installer >> "%LOG%"',
+      '"%EXE%" /S /D=%INSTDIR%',
+      'echo [%DATE% %TIME%] installer exited code=%ERRORLEVEL% >> "%LOG%"',
+      'if exist "%APP%" (',
+      '  echo [%DATE% %TIME%] relaunching %APP% >> "%LOG%"',
+      '  start "" "%APP%"',
+      ')',
+      'exit /b 0',
+    ]
+    await fsp.writeFile(scriptPath, `${lines.join('\r\n')}\r\n`, 'utf8')
+    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', scriptPath], {
       detached: true,
       stdio: 'ignore',
-      windowsHide: false,
+      windowsHide: true,
     })
     child.unref()
   }
@@ -294,7 +345,7 @@ env -u ELECTRON_RUN_AS_NODE /usr/bin/open -a "$DST" >> "$LOG" 2>&1 || true
       if (process.platform === 'darwin') {
         await installMacDmg(destPath, updateDir)
       } else if (process.platform === 'win32') {
-        await installWindowsExe(destPath)
+        await installWindowsExe(destPath, updateDir)
       } else {
         throw new Error('当前平台请前往发布页手动下载更新')
       }

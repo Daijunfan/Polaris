@@ -1,7 +1,7 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react'
 import {AlertTriangle,ArrowLeft,BadgeCheck,BookOpen,Bookmark,Check,ChevronLeft,ChevronRight,Copy,ExternalLink,FileCheck2,GraduationCap,Info,Mail,MessageCircleQuestion,PenLine,Quote,ShieldAlert,Sparkles,Star,UserRoundSearch,Users} from 'lucide-react'
 import {fingerprintAxes} from '../../lib/insights.js'
-import {contactStatuses} from '../../lib/fields.js'
+import {contactStatuses,maskStudentName} from '../../lib/fields.js'
 import {usePolaris} from '../insights.jsx'
 import {useWorkspace} from '../workspace.jsx'
 import {useToast} from '../toast.jsx'
@@ -380,7 +380,7 @@ export function MentorDossier({onAsk,busy}){
         </div>
         <ul className="dossier-roster-list">
           {detail.roster_students.map((student,idx)=><li key={`${student.student_name||'student'}-${idx}`} className="dossier-roster-item">
-            <span className="roster-student-name">{student.student_name||'未具名学生'}</span>
+            <span className="roster-student-name">{maskStudentName(student.student_name)||'未具名学生'}</span>
             {student.program&&<span className="roster-student-prog">{student.program}</span>}
             <span className={`roster-type-badge ${student.admission_type==='exam'?'is-exam':'is-rec'}`}>{student.admission_type==='exam'?'考研':'保研'}</span>
             {student.score_first!=null&&<span className="roster-student-score">初试 {student.score_first}{student.score_total!=null?` · 总 ${display(student.score_total,{key:'score_total'})}`:''}</span>}

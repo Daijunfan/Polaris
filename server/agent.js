@@ -209,15 +209,28 @@ function finalizeAgentFailure({ assistant, chat, activity, emit, signal, error }
   }
 }
 
+function questionMentionsStudent(question, qChars, name) {
+  if (!name) return false
+  if (question.includes(name)) return true
+  const chars = [...name]
+  if (chars.length === 3 && chars[1] === '*') {
+    for (let i = 0; i + 2 < qChars.length; i++) {
+      if (qChars[i] === chars[0] && qChars[i + 2] === chars[2] && /[\u4e00-\u9fff]/.test(qChars[i + 1])) return true
+    }
+  }
+  return false
+}
+
 function detectNamedStudents(question, data) {
   if (!question || typeof question !== 'string') return { inStudents: [], inExams: [] }
   const mentorNames = new Set([...(data.mentors || []).map(m => m.name), ...(data.profiles || []).map(p => p.name)].filter(Boolean))
+  const qChars = [...question]
   const inStudents = []
   const seenStudents = new Set()
   for (const row of data.students || []) {
     const name = row.student_name
-    if (!name || name.length < 2 || name.includes('*') || mentorNames.has(name) || seenStudents.has(name)) continue
-    if (question.includes(name)) {
+    if (!name || name.length < 2 || mentorNames.has(name) || seenStudents.has(name)) continue
+    if (questionMentionsStudent(question, qChars, name)) {
       seenStudents.add(name)
       inStudents.push(name)
     }
@@ -226,8 +239,8 @@ function detectNamedStudents(question, data) {
   const seenExams = new Set()
   for (const row of data.exams || []) {
     const name = row.student_name
-    if (!name || name.length < 2 || name.includes('*') || mentorNames.has(name) || seenExams.has(name)) continue
-    if (question.includes(name)) {
+    if (!name || name.length < 2 || mentorNames.has(name) || seenExams.has(name)) continue
+    if (questionMentionsStudent(question, qChars, name)) {
       seenExams.add(name)
       inExams.push(name)
     }

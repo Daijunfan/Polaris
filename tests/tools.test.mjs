@@ -269,11 +269,11 @@ test('本机姓名按记录键加载，考试脱敏名原样保留，自定义�
     fs.writeFileSync(path.join(dir,'.local/student-names.json'),JSON.stringify({students:{s1:'示例甲'},exams:{e1:'示例甲',e2:'示*'}}))
     fs.writeFileSync(path.join(dir,'data/web-profiles.json'),JSON.stringify({updated_at:'2026-11-13T00:00:00Z',profiles:[{name:'测试老师',url:'https://example.org/teacher',source_ids:['S4']}],sources:[{id:'S4',url:'https://example.org/teacher'}]}))
     const {loadData:load}=await import(pathToFileURL(path.join(dir,'lib/data.js')).href)
-    const local=load(null);assert.equal(local.students[0].student_name,'示例甲');assert.equal(local.exams[1].student_name,'示*')
+    const local=load(null);assert.equal(local.students[0].student_name,'示*甲');assert.equal(local.exams[1].student_name,'示*')
     assert.equal(local.profiles.length,1);assert.equal(load(dataFile).profiles.length,0)
     assert.ok(!JSON.parse(fs.readFileSync(dataFile)).students[0].student_name)
     assert.equal(load(dataFile).students[0].student_name,null)
-    snapshot.students[0].student_name='自带姓名';fs.writeFileSync(dataFile,JSON.stringify(snapshot));assert.equal(load(dataFile).students[0].student_name,'自带姓名')
+    snapshot.students[0].student_name='自带姓名';fs.writeFileSync(dataFile,JSON.stringify(snapshot));assert.equal(load(dataFile).students[0].student_name,'自**名')
   }finally{fs.rmSync(dir,{recursive:true,force:true})}
 })
 
