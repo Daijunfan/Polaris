@@ -78,3 +78,30 @@ test('checkLatestRelease 识别新版本并提取对应安装包与更新说明'
   assert.equal(same.available, false)
   assert.equal(same.status, 'up-to-date')
 })
+
+test('checkLatestRelease 在 GitHub API 403 限流时自动回退网页直查且无速率限制', async () => {
+  const mockFetch = async url => {
+    if (String(url).includes('api.github.com')) {
+      return { ok: false, status: 403 }
+    }
+    if (String(url).endsWith('/releases/latest')) {
+      return { ok: true, status: 200, url: 'https://github.com/Daijunfan/Polaris/releases/tag/v5.1.5' }
+    }
+    if (String(url).includes('/expanded_assets/v5.1.5')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<a href="/Daijunfan/Polaris/releases/download/v5.1.5/Polaris-5.1.5-win-x64-setup.exe">win</a><a href="/Daijunfan/Polaris/releases/download/v5.1.5/Polaris-5.1.5-mac-arm64.dmg">mac</a>',
+      }
+    }
+    return { ok: false, status: 404 }
+  }
+  const win = await checkLatestRelease({ currentVersion: '5.1.4', platform: 'win32', arch: 'x64', fetchImpl: mockFetch })
+  assert.equal(win.status, 'available')
+  assert.equal(win.latestVersion, '5.1.5')
+  assert.equal(win.asset?.name, 'Polaris-5.1.5-win-x64-setup.exe')
+
+  const mac = await checkLatestRelease({ currentVersion: '5.1.4', platform: 'darwin', arch: 'arm64', fetchImpl: mockFetch })
+  assert.equal(mac.status, 'available')
+  assert.equal(mac.asset?.name, 'Polaris-5.1.5-mac-arm64.dmg')
+})

@@ -354,11 +354,20 @@ env -u ELECTRON_RUN_AS_NODE /usr/bin/open ${openFlag}-a "$DST" >> "$LOG" 2>&1 ||
       'Remove-Item -Path $exePath -Force -ErrorAction SilentlyContinue',
     ]
     await fsp.writeFile(scriptPath, `\uFEFF${lines.join('\r\n')}\r\n`, 'utf8')
-    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+    const psExe = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const wscriptExe = path.join(systemRoot, 'System32', 'wscript.exe')
+    const vbsPath = path.join(updateDir, 'launch-update.vbs')
+    const vbsQuote = v => String(v).replace(/"/g, '""')
+    const vbsCmd = `""${vbsQuote(psExe)}"" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${vbsQuote(scriptPath)}""`
+    const vbsCode = `CreateObject("WScript.Shell").Run "${vbsCmd}", 0, False\r\n`
+    await fsp.writeFile(vbsPath, vbsCode, 'utf8')
+    const child = spawn(wscriptExe, ['//B', '//Nologo', vbsPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     })
+    child.on('error', err => logDesktop('updater:win-launch-error', String(err?.message || err)))
     child.unref()
   }
 
