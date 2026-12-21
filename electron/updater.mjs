@@ -26,6 +26,10 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`
 }
 
+function psSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
 export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}, onBeforeInstallQuit = null, fetchImpl = null }) {
   const currentVersion = normalizeVersion(app.getVersion())
   const prefsFile = path.join(app.getPath('userData'), 'update-prefs.json')
@@ -160,49 +164,88 @@ export function createDesktopUpdater({ app, getMainWindow, logDesktop = () => {}
       error: '',
     })
 
-    const response = await updateFetch(asset.url, {
-      headers: { 'User-Agent': `Polaris-Desktop/${currentVersion}` },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(10 * 60 * 1000),
-    })
-    if (!response.ok || !response.body) {
-      throw new Error(`下载更新包失败（HTTP ${response.status}）`)
-    }
-    if (!isTrustedUpdateUrl(response.url || asset.url, { allowLocalhost })) {
-      throw new Error('更新包重定向目标不受信任')
-    }
-
-    const headerLen = Number(response.headers.get('content-length') || 0)
-    const totalBytes = headerLen || asset.size || 0
+    let totalBytes = asset.size || 0
     let downloadedBytes = 0
     let lastEmit = 0
+    const maxAttempts = 4
+    let lastErr = null
 
-    const out = fs.createWriteStream(destPath)
-    const reader = response.body.getReader()
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const buf = Buffer.from(value)
-        downloadedBytes += buf.length
-        if (!out.write(buf)) {
-          await new Promise(resolve => out.once('drain', resolve))
-        }
-        const now = Date.now()
-        if (now - lastEmit >= 120 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
-          lastEmit = now
-          const progress = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0
-          setState({ status: 'downloading', progress, downloadedBytes, totalBytes })
-        }
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const headers = { 'User-Agent': `Polaris-Desktop/${currentVersion}` }
+      if (downloadedBytes > 0) {
+        headers.Range = `bytes=${downloadedBytes}-`
       }
-      await new Promise((resolve, reject) => {
-        out.end(err => (err ? reject(err) : resolve()))
-      })
-    } catch (err) {
-      out.destroy()
-      await fsp.rm(destPath, { force: true }).catch(() => {})
-      throw err
+      let out = null
+      try {
+        const response = await updateFetch(asset.url, {
+          headers,
+          redirect: 'follow',
+          signal: AbortSignal.timeout(10 * 60 * 1000),
+        })
+        if (!response.ok || !response.body) {
+          throw new Error(`下载更新包失败（HTTP ${response.status}）`)
+        }
+        if (!isTrustedUpdateUrl(response.url || asset.url, { allowLocalhost })) {
+          throw new Error('更新包重定向目标不受信任')
+        }
+        const isPartial = response.status === 206 && downloadedBytes > 0
+        if (!isPartial) {
+          downloadedBytes = 0
+          const headerLen = Number(response.headers.get('content-length') || 0)
+          if (headerLen > 0) totalBytes = headerLen
+        } else if (!totalBytes) {
+          const contentRange = response.headers.get('content-range') || ''
+          const m = contentRange.match(/\/(\d+)$/)
+          if (m) totalBytes = Number(m[1])
+        }
+
+        out = fs.createWriteStream(destPath, { flags: isPartial ? 'a' : 'w' })
+        const reader = response.body.getReader()
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const buf = Buffer.from(value)
+          downloadedBytes += buf.length
+          if (!out.write(buf)) {
+            await new Promise(resolve => out.once('drain', resolve))
+          }
+          const now = Date.now()
+          if (now - lastEmit >= 120 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+            lastEmit = now
+            const progress = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0
+            setState({ status: 'downloading', progress, downloadedBytes, totalBytes })
+          }
+        }
+        await new Promise((resolve, reject) => {
+          out.end(err => (err ? reject(err) : resolve()))
+        })
+        out = null
+
+        const st = await fsp.stat(destPath)
+        if (asset.size > 0 && st.size < asset.size - 4096 && attempt < maxAttempts) {
+          downloadedBytes = st.size
+          logDesktop('updater:download-resume', `attempt=${attempt} bytes=${st.size}/${asset.size}`)
+          await new Promise(r => setTimeout(r, 1200 * attempt))
+          continue
+        }
+        lastErr = null
+        break
+      } catch (err) {
+        if (out) {
+          try { out.destroy() } catch {}
+        }
+        lastErr = err
+        const partialStat = await fsp.stat(destPath).catch(() => null)
+        downloadedBytes = partialStat?.size || 0
+        logDesktop('updater:download-retry', `attempt=${attempt}/${maxAttempts} bytes=${downloadedBytes} err=${err?.message || err}`)
+        if (attempt >= maxAttempts) {
+          await fsp.rm(destPath, { force: true }).catch(() => {})
+          throw err
+        }
+        await new Promise(r => setTimeout(r, 1500 * attempt))
+      }
     }
+    if (lastErr) throw lastErr
 
     const st = await fsp.stat(destPath)
     if (st.size < 512 * 1024) {
@@ -287,37 +330,31 @@ env -u ELECTRON_RUN_AS_NODE /usr/bin/open ${openFlag}-a "$DST" >> "$LOG" 2>&1 ||
       child.unref()
       return
     }
-    const scriptPath = path.join(updateDir, 'apply-update.cmd')
+    const scriptPath = path.join(updateDir, 'apply-update.ps1')
     const lines = [
-      '@echo off',
-      'setlocal',
-      `set "PID=${process.pid}"`,
-      `set "EXE=${exePath}"`,
-      `set "APP=${appExe}"`,
-      `set "INSTDIR=${installDir}"`,
-      `set "LOG=${logPath}"`,
-      'echo [%DATE% %TIME%] updater started pid=%PID% exe=%EXE% inst=%INSTDIR% >> "%LOG%"',
-      'set /a i=0',
-      ':waitloop',
-      'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL',
-      'if not errorlevel 1 (',
-      '  set /a i+=1',
-      '  if %i% LSS 80 (',
-      '    timeout /t 1 /nobreak >NUL',
-      '    goto waitloop',
-      '  )',
-      ')',
-      'echo [%DATE% %TIME%] launching silent NSIS installer >> "%LOG%"',
-      '"%EXE%" /S /D=%INSTDIR%',
-      'echo [%DATE% %TIME%] installer exited code=%ERRORLEVEL% >> "%LOG%"',
-      'if exist "%APP%" (',
-      '  echo [%DATE% %TIME%] relaunching %APP% >> "%LOG%"',
-      '  start "" "%APP%"',
-      ')',
-      'exit /b 0',
+      "$ErrorActionPreference = 'Continue'",
+      `$pidToWait = ${process.pid}`,
+      `$exePath = ${psSingleQuote(exePath)}`,
+      `$appPath = ${psSingleQuote(appExe)}`,
+      `$instDir = ${psSingleQuote(installDir)}`,
+      `$logPath = ${psSingleQuote(logPath)}`,
+      `$updateDir = ${psSingleQuote(updateDir)}`,
+      "Add-Content -Path $logPath -Encoding UTF8 -Value \"[$(Get-Date -Format 's')] updater started pid=$pidToWait inst=$instDir\"",
+      'for ($i = 0; $i -lt 60; $i++) {',
+      '  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }',
+      '  Start-Sleep -Milliseconds 500',
+      '}',
+      "Add-Content -Path $logPath -Encoding UTF8 -Value \"[$(Get-Date -Format 's')] launching silent NSIS installer\"",
+      '$proc = Start-Process -FilePath $exePath -ArgumentList "/S /D=$instDir" -Wait -PassThru',
+      "Add-Content -Path $logPath -Encoding UTF8 -Value \"[$(Get-Date -Format 's')] installer exited code=$($proc.ExitCode)\"",
+      'if (Test-Path $appPath) {',
+      "  Add-Content -Path $logPath -Encoding UTF8 -Value \"[$(Get-Date -Format 's')] relaunching $appPath\"",
+      '  Start-Process -FilePath $appPath',
+      '}',
+      'Remove-Item -Path $exePath -Force -ErrorAction SilentlyContinue',
     ]
-    await fsp.writeFile(scriptPath, `${lines.join('\r\n')}\r\n`, 'utf8')
-    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', scriptPath], {
+    await fsp.writeFile(scriptPath, `\uFEFF${lines.join('\r\n')}\r\n`, 'utf8')
+    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
