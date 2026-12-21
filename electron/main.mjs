@@ -420,7 +420,7 @@ function createMainWindow() {
   const height = Math.max(minHeight, Math.min(workArea.height, savedBounds?.height || defaultHeight))
 
   const win = new BrowserWindow({
-    title: `${APP_NAME} Polaris`,
+    title: APP_NAME,
     width,
     height,
     ...(Number.isFinite(savedBounds?.x) && Number.isFinite(savedBounds?.y) ? { x: savedBounds.x, y: savedBounds.y } : {}),

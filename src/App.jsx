@@ -1188,12 +1188,8 @@ export default function App() {
   const focusAgent = useCallback(() => { polaris.dismissMentorAll(); closeSidebar(); setModal(null); navigate('agent'); requestAnimationFrame(() => textarea.current?.focus()) }, [closeSidebar, polaris, navigate])
   const showChatExport = page === 'agent' && !isWelcome
   useEffect(() => {
-    document.title = page === 'mentors'
-      ? `查看导师 · ${APP_NAME}`
-      : page === 'library'
-        ? `候选库 · ${APP_NAME}`
-        : (chat?.title ? `${chat.title} · ${APP_NAME}` : APP_NAME)
-  }, [page, chat?.title])
+    document.title = APP_NAME
+  }, [])
   const composer = <Composer ref={textarea} chat={chat} config={config} colleges={profileColleges} loading={loadingChat} busy={busy} stopping={stopping} text={text} onText={editText} onSend={stableSend} onSteer={onComposerSteer} onStop={stableStop} onLatest={scrollFollow.latest} showLatest={scrollFollow.showLatest&&!isWelcome} onExecution={openExecution} onToggleReasoning={toggleQuickReasoning} reasoningBusy={reasoningBusy} scopedCollege={scopedCollege} onScopedCollege={setScopedCollege} queue={queuedMessages} onRemoveQueued={removeQueued} onEditQueued={editQueued} onSendQueuedNow={sendQueuedNow} onClearQueue={clearQueued} isMac={isMac}/>
   return <div className="app-shell">
     {sidebar && <div className="sidebar-backdrop" onClick={closeSidebar}/>}
